@@ -205,11 +205,13 @@ struct LightGrid {
     cm_uint pad;
 };
 
-// Another player, drawn as a box (36 generated vertices per instance).
+// Another player: a skinned model of 12 boxes (PLAYER_VERTEX_COUNT generated vertices per instance).
+#define PLAYER_VERTEX_COUNT 432
 struct PlayerInstance {
-    cm_float4 feet;  // xyz = world position of the feet, w = yaw in radians
-    cm_float4 size;  // xyz = size of the box
-    cm_float4 color;
+    cm_float4 feet;  // xyz = world position of the feet, w = body yaw in radians
+    cm_float4 pose;  // x = walk phase, y = walk amount 0..1, z = head pitch in radians, w = arm swing 0..1 (1 = idle)
+    cm_float4 tint;  // rgb multiplies the skin (red when hurt), w = 1 if dead (lies on its side)
+    cm_float4 head;  // x = head yaw relative to the body in radians, y = sneaking 0..1
 };
 
 struct ModelUniforms {

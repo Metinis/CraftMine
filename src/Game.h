@@ -109,6 +109,7 @@ private:
     float positionSendTimer = 0.0f;
     float chunkRetryTimer = 0.0f;
     float attackCooldownTimer = 0.0f;
+    uint32_t sentSwings = 0; // HeldItem::swingCount() last told to the others
     Connection* multiplayerLink() const; // null in singleplayer
     void connect(std::unique_ptr<Connection> newConnection);
     void updateConnecting();
@@ -120,6 +121,9 @@ private:
     void updatePlayerName();
     void updateMultiplayer();
     void updateChat();
+    // Chat commands. Returns the answer shown in the chat.
+    std::string runCommand(const std::string& command);
+    void teleport(const glm::vec3& position);
     void updateDayCycle();
     std::string playerName(uint32_t id) const;
 

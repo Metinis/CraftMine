@@ -43,6 +43,7 @@ namespace gfx {
         Buffer lights;                 // LightGrid
         bool hasLights = false;
         std::vector<PlayerInstance> players;
+        const Texture* playerSkin = nullptr; // 64x64 skin of the players
         bool hasOutline = false;       // block outline: 48 line indices
         Buffer outlineVertices;
         Buffer outlineIndices;

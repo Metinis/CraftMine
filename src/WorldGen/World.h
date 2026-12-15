@@ -49,6 +49,8 @@ public:
     SceneRenderer& scene;
 
 	static constexpr int SIZE = 1000;
+	// Where new games start, and /spawn leads.
+	static inline const glm::vec3 SPAWN{500.0f, static_cast<float>(Chunk::HEIGHT), 500.0f};
 	static int viewDistance;
 
 	// Joined someone else's world: chunks come from the server.

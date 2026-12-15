@@ -26,8 +26,7 @@ namespace {
     constexpr size_t MAX_PENDING_BYTES = 512 * 1024; // chunks wait while a guest's link is this far behind
     constexpr size_t MAX_STALLED_BYTES = 64 * 1024 * 1024;
 
-    // Where new games start, see Player::Player().
-    const glm::vec3 WORLD_SPAWN(500.0f, Chunk::HEIGHT, 500.0f);
+    const glm::vec3 WORLD_SPAWN = World::SPAWN;
 
     std::string lowered(std::string text) {
         std::transform(text.begin(), text.end(), text.begin(), [](const unsigned char c) { return std::tolower(c); });
@@ -174,8 +173,9 @@ void HostServer::handlePacket(Player& player, const Packet& packet) {
             player.position = {p.x, p.y, p.z};
             player.yaw = p.yaw;
             player.pitch = p.pitch;
-            broadcast(PacketType::S2C_PLAYER_POSITION,
-                      PacketSerializer::serializeId(player.id, {p.x, p.y, p.z, p.yaw, p.pitch}), &player);
+            std::vector<uint8_t> position = PacketSerializer::serializeId(player.id, {p.x, p.y, p.z, p.yaw, p.pitch});
+            position.push_back(p.flags);
+            broadcast(PacketType::S2C_PLAYER_POSITION, position, &player);
             break;
         }
         case PacketType::C2S_BLOCK_CHANGE:
@@ -206,6 +206,9 @@ void HostServer::handlePacket(Player& player, const Packet& packet) {
             if (PacketSerializer::deserializeAttack(packet.payload, attack)) handleAttack(player, attack.targetId);
             break;
         }
+        case PacketType::C2S_SWING:
+            if (!player.dead) broadcast(PacketType::S2C_SWING, PacketSerializer::serializeId(player.id), &player);
+            break;
         case PacketType::C2S_PING:
             send(player, PacketType::S2C_PONG, {});
             break;

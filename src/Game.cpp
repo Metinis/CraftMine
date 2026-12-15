@@ -6,7 +6,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <optional>
+#include <sstream>
+#include <vector>
 #include "Network/NetworkClient.h"
 #include "Network/PacketTypes.h"
 #include "Render/Gfx.h"
@@ -105,7 +109,7 @@ void Game::updatePlayerName() {
 
 // The player starts where the save says, or high above the middle of the first chunks.
 void Game::resetPlayer() {
-    player->position = glm::vec3(500, Chunk::HEIGHT, 500);
+    player->position = World::SPAWN;
     player->loadPlayerPosFromFile();
     player->lastPosition = player->position;
     camera->position = player->position;
@@ -505,6 +509,7 @@ void Game::processNetworkPackets() {
                         it->second.position = glm::vec3(pos.x, pos.y, pos.z);
                         it->second.yaw = pos.yaw;
                         it->second.pitch = pos.pitch;
+                        it->second.sneaking = (pos.flags & PlayerFlags::SNEAKING) != 0;
                         it->second.interpTimer = 0.0f;
                     }
                 }
@@ -532,6 +537,7 @@ void Game::processNetworkPackets() {
                     } else {
                         auto it = remotePlayers.find(hp.playerId);
                         if (it != remotePlayers.end()) {
+                            if (hp.health < it->second.health) it->second.hurtTimer = RemotePlayer::HURT_SECONDS;
                             it->second.health = hp.health;
                         }
                     }
@@ -595,6 +601,14 @@ void Game::processNetworkPackets() {
                 }
                 break;
             }
+            case PacketType::S2C_SWING: {
+                PlayerLeavePayload swing; // just an id
+                if (PacketSerializer::deserializePlayerLeave(pkt.payload, swing)) {
+                    auto it = remotePlayers.find(swing.playerId);
+                    if (it != remotePlayers.end()) it->second.swing = 0.0f;
+                }
+                break;
+            }
             case PacketType::S2C_PONG: {
                 break;
             }
@@ -610,19 +624,108 @@ void Game::updateChat() {
     std::string message;
     if (!chat->consumeSendBuffer(message)) return;
     if (message[0] == '/') {
-        // "/time" alone only asks.
-        const bool asks = message.find(' ') == std::string::npos && message != "/day" && message != "/night";
-        if (timeFromHost && !asks) {
-            chat->addMessage("", "Only the host can change the time");
-            return;
-        }
-        chat->addMessage("", dayCycle.handleCommand(message));
-        timeSendTimer = 1.0f; // guests follow at once
+        chat->addMessage("", runCommand(message));
     } else if (Connection* link = multiplayerLink()) {
         link->sendPacket(PacketType::C2S_CHAT_MESSAGE, PacketSerializer::serializeChatMessage(message));
     } else {
         chat->addMessage(username, message);
     }
+}
+
+namespace {
+    std::string lowered(std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](const unsigned char c) { return std::tolower(c); });
+        return text;
+    }
+
+    // A coordinate of /tp: a number, or ~ and ~n relative to the current one.
+    std::optional<float> parseCoordinate(const std::string& text, const float current) {
+        const bool relative = !text.empty() && text[0] == '~';
+        const std::string number = relative ? text.substr(1) : text;
+        if (relative && number.empty()) return current;
+        try {
+            size_t used = 0;
+            const float value = std::stof(number, &used);
+            if (used != number.size() || !std::isfinite(value)) return std::nullopt;
+            return relative ? current + value : value;
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }
+
+    std::string formatPosition(const glm::vec3& p) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "%.1f, %.1f, %.1f", p.x, p.y, p.z);
+        return text;
+    }
+}
+
+std::string Game::runCommand(const std::string& command) {
+    std::istringstream stream(command);
+    std::vector<std::string> args;
+    for (std::string word; stream >> word;) args.push_back(word);
+    const std::string name = lowered(args[0]);
+
+    if (name == "/help" || name == "/?") {
+        return "Commands: /tp <x y z | player>, /spawn, /list, /fly, /time [set|add|stop|start], /day, /night";
+    }
+    if (name == "/list") {
+        std::string names = username;
+        for (const auto& entry : remotePlayers) names += ", " + entry.second.username;
+        return std::to_string(remotePlayers.size() + 1) + " online: " + names;
+    }
+    if (player->dead && (name == "/tp" || name == "/spawn" || name == "/fly")) return "You are dead";
+    if (name == "/spawn") {
+        if (args.size() != 1) return "Usage: /spawn";
+        teleport(World::SPAWN);
+        return "Teleported to the spawn";
+    }
+    if (name == "/fly") {
+        if (args.size() != 1) return "Usage: /fly";
+        player->updateFlying();
+        return player->isFlying ? "Flying on" : "Flying off";
+    }
+    if (name == "/tp") {
+        constexpr const char* usage = "Usage: /tp <x> <y> <z> or /tp <player> (~ for relative)";
+        if (args.size() == 2) {
+            for (const auto& entry : remotePlayers) {
+                if (lowered(entry.second.username) != lowered(args[1])) continue;
+                if (entry.second.dead) return entry.second.username + " is dead";
+                teleport(entry.second.smoothPosition());
+                return "Teleported to " + entry.second.username;
+            }
+            return "No player called " + args[1] + ". Online: /list";
+        }
+        if (args.size() != 4) return usage;
+        const glm::vec3 current = player->position;
+        const auto x = parseCoordinate(args[1], current.x);
+        const auto y = parseCoordinate(args[2], current.y);
+        const auto z = parseCoordinate(args[3], current.z);
+        if (!x || !y || !z) return usage;
+        constexpr float limit = World::SIZE * Chunk::SIZE;
+        const glm::vec3 target(glm::clamp(*x, 0.5f, limit - 0.5f), glm::clamp(*y, 1.0f, 1000.0f), glm::clamp(*z, 0.5f, limit - 0.5f));
+        teleport(target);
+        return "Teleported to " + formatPosition(target);
+    }
+    if (name == "/time" || name == "/day" || name == "/night") {
+        // "/time" alone only asks.
+        const bool asks = args.size() == 1 && name == "/time";
+        if (timeFromHost && !asks) return "Only the host can change the time";
+        timeSendTimer = 1.0f; // guests follow at once
+        return dayCycle.handleCommand(command);
+    }
+    return "Unknown command. Try /help";
+}
+
+// The position is at eye level. Physics wait for the chunk there, as after spawning.
+void Game::teleport(const glm::vec3& position) {
+    player->position = position;
+    player->lastPosition = position;
+    player->camera.position = position;
+    camera->position = position;
+    player->playerVelocity = glm::vec3(0.0f);
+    spawnChunkReady = false;
+    positionSendTimer = RemotePlayer::UPDATE_INTERVAL; // the others see it at once
 }
 
 void Game::updateDayCycle() {
@@ -646,7 +749,14 @@ void Game::updateMultiplayer() {
         return;
     }
     attackCooldownTimer = std::max(attackCooldownTimer - deltaTime, 0.0f);
-    for (auto& entry : remotePlayers) entry.second.interpTimer += deltaTime;
+    for (auto& entry : remotePlayers) entry.second.animate(deltaTime);
+
+    // Others see the arm swing when this player places, breaks or hits.
+    const uint32_t swings = scene->heldItem->swingCount();
+    if (swings != sentSwings) {
+        sentSwings = swings;
+        if (!player->dead && localPlayerId != 0) link->sendPacket(PacketType::C2S_SWING, {});
+    }
 
     chunkRetryTimer += deltaTime;
     if (chunkRetryTimer >= 2.0f) {
@@ -658,7 +768,8 @@ void Game::updateMultiplayer() {
     if (positionSendTimer >= RemotePlayer::UPDATE_INTERVAL && !player->dead && localPlayerId != 0) {
         positionSendTimer = 0.0f;
         link->sendPacket(PacketType::C2S_PLAYER_POSITION, PacketSerializer::serializePlayerPosition(
-            player->position.x, player->position.y, player->position.z, camera->Yaw, camera->Pitch));
+            player->position.x, player->position.y, player->position.z, camera->Yaw, camera->Pitch,
+            player->shiftChanged ? PlayerFlags::SNEAKING : 0)); // shiftChanged: the eyes are lowered
     }
 }
 

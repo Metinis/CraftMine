@@ -202,8 +202,8 @@ namespace {
 
 namespace {
     // Uses the frame uniforms already bound to the encoder.
-    void drawPlayers(id<MTLRenderCommandEncoder> enc, const std::vector<PlayerInstance>& players, gfx::PipelineDesc d) {
-        if (players.empty()) return;
+    void drawPlayers(id<MTLRenderCommandEncoder> enc, const std::vector<PlayerInstance>& players, const Texture* skin, gfx::PipelineDesc d) {
+        if (players.empty() || skin == nullptr) return;
         d.vertex = "player_vs";
         id<MTLBuffer> buffer = [gfx::context().device newBufferWithBytes:players.data()
                                                                   length:players.size() * sizeof(PlayerInstance)
@@ -212,7 +212,8 @@ namespace {
         [enc setDepthStencilState:gfx::context().depthLessEqualWrite];
         [enc setCullMode:MTLCullModeNone];
         [enc setVertexBuffer:buffer offset:0 atIndex:BI_VERTICES];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:36 instanceCount:players.size()];
+        [enc setFragmentTexture:gfx::native(*skin) atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:PLAYER_VERTEX_COUNT instanceCount:players.size()];
     }
 }
 
@@ -519,7 +520,7 @@ namespace gfx {
             if (hybrid) {
                 gfx::PipelineDesc players = d;
                 players.fragment = "player_gbuffer_fs";
-                drawPlayers(enc, input.players, players);
+                drawPlayers(enc, input.players, input.playerSkin, players);
             }
             gfx::setActiveEncoder(nil, MTLPixelFormatInvalid, MTLPixelFormatInvalid);
             [enc endEncoding];
@@ -775,7 +776,7 @@ namespace gfx {
                 players.colorFormats[0] = kSceneFormat;
                 players.depthFormat = kDepthFormat;
                 [enc setFragmentTexture:gfx::native(*input.sky) atIndex:0];
-                drawPlayers(enc, input.players, players);
+                drawPlayers(enc, input.players, input.playerSkin, players);
             }
 
             // Before the water, which writes depth and would hide outlines below the surface.

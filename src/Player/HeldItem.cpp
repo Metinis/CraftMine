@@ -97,6 +97,7 @@ void HeldItem::swing()
 {
     // Fast clicking restarts the swing only once the hand is on its way back.
     if (swingProgress >= 0.5f) swingProgress = 0.0f;
+    ++swings;
 }
 
 void HeldItem::update(const float deltaTime, const unsigned char blockID, const float walkSpeed, const glm::vec3& surroundings)

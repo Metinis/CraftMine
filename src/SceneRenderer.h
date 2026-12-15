@@ -49,6 +49,7 @@ private:
 
     // Path tracer accumulation state
     glm::mat4 lastViewProj{0.0f};
+    glm::mat4 nameTagViewProj{1.0f}; // of the last frame, for the name tags
     uint64_t lastSceneGeneration = 0;
     uint32_t accumulatedFrames = 0;   // path tracer
     int framesSinceLightChange = 1000;
@@ -82,6 +83,7 @@ private:
     void updateOutlineBuffers(const glm::ivec3& globalPos, unsigned char blockID);
     void renderGUI() const;
     void renderHud() const;
+    void renderNameTags() const;
     void renderHeldItem(const World& world, float deltaTime);
 
 public:
@@ -102,6 +104,7 @@ public:
 
     Texture* worldTexture{};
     Texture* skyTexture{};
+    Texture* playerSkinTexture{};
     Texture* guiTexture{};
     Texture* inventoryTexture{};
     CursorBlock* cursorBlock{};

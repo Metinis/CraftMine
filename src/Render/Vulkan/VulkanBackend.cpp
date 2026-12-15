@@ -474,7 +474,7 @@ namespace gfx::vulkan {
         gbuffer.fragment = "gbuffer_cutout.frag";
         c.bind(gbuffer, gbufferBindings);
         input.drawChunks(ChunkLayer::Cutout);
-        if (!input.players.empty()) {
+        if (!input.players.empty() && input.playerSkin != nullptr) {
             PipelineDesc players = gbuffer;
             players.vertex = "player.vert";
             players.fragment = "player.frag";
@@ -483,8 +483,8 @@ namespace gfx::vulkan {
             players.wireframe = false;
             const Slice instances = c.allocate(input.players.size() * sizeof(PlayerInstance));
             std::memcpy(instances.data, input.players.data(), instances.size);
-            c.bind(players, {Binding::uniform(frame), Binding::storage(instances)});
-            vkCmdDraw(c.commands(), 36, static_cast<uint32_t>(input.players.size()), 0, 0);
+            c.bind(players, {Binding::uniform(frame), Binding::storage(instances), Binding::sampled(native(*input.playerSkin), samplers.nearestClamp)});
+            vkCmdDraw(c.commands(), PLAYER_VERTEX_COUNT, static_cast<uint32_t>(input.players.size()), 0, 0);
         }
         c.endPass();
         c.sync(kRaster, kCompute);

@@ -469,16 +469,49 @@ fragment float4 text_fs(ScreenVOut in [[stage_in]],
 }
 
 // ---------------------------------------------------------------------------
-// Other players (multiplayer): boxes in the G-buffer, or forward shaded over the path tracer
+// Other players (multiplayer): a skinned model of 12 boxes (6 parts and their outer layer), in the
+// G-buffer, or forward shaded over the path tracer. 36 generated vertices per box.
 // ---------------------------------------------------------------------------
 struct PlayerVOut {
     float4 position [[position]];
     float3 worldPos;
     float3 normal;
-    float3 color [[flat]];
-    float2 facePos;             // position on the side faces, 0..1
-    float front [[flat]];       // 1 on the side the player looks at
+    float2 uv;
+    float3 tint [[flat]];
 };
+
+// Model space in skin pixels: x = forward, y = up, z = the player's right. Parts: head, body,
+// right arm, left arm, right leg, left leg.
+constant float3 kPartMin[6] = {float3(-4, 24, -4), float3(-2, 12, -4), float3(-2, 12, 4),
+                               float3(-2, 12, -8), float3(-2, 0, 0), float3(-2, 0, -4)};
+constant float3 kPartSize[6] = {float3(8, 8, 8), float3(4, 12, 8), float3(4, 12, 4),
+                                float3(4, 12, 4), float3(4, 12, 4), float3(4, 12, 4)};
+constant float3 kPartPivot[6] = {float3(0, 24, 0), float3(0, 12, 0), float3(0, 22, 6),
+                                 float3(0, 22, -6), float3(0, 12, 2), float3(0, 12, -2)};
+// Top left corner of each box in the 64x64 skin, for the inner and outer layer.
+constant float2 kInnerUV[6] = {float2(0, 0), float2(16, 16), float2(40, 16), float2(32, 48), float2(0, 16), float2(16, 48)};
+constant float2 kOuterUV[6] = {float2(32, 0), float2(16, 32), float2(40, 32), float2(48, 48), float2(0, 32), float2(0, 48)};
+constant float kPixel = 1.75f / 32.0f; // the model is 32 pixels high
+
+inline float3 rotateX(float3 v, float a) { const float c = cos(a), s = sin(a); return float3(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
+inline float3 rotateY(float3 v, float a) { const float c = cos(a), s = sin(a); return float3(v.x * c - v.z * s, v.y, v.x * s + v.z * c); }
+// Positive angles turn the bottom of a hanging limb forward and the face of the head up.
+inline float3 rotateZ(float3 v, float a) { const float c = cos(a), s = sin(a); return float3(v.x * c - v.y * s, v.x * s + v.y * c, v.z); }
+
+// Turns a direction of the part by its animation.
+inline float3 posePart(float3 v, uint part, PlayerInstance player)
+{
+    const float walk = sin(player.pose.x) * player.pose.y;
+    const float swing = sin(sqrt(player.pose.w) * M_PI_F); // 0 when idle
+    switch (part) {
+        case 0: return rotateY(rotateZ(v, player.pose.z), player.head.x);
+        case 2: return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
+        case 3: return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
+        case 4: return rotateZ(v, walk);
+        case 5: return rotateZ(v, -walk);
+        default: return v;
+    }
+}
 
 vertex PlayerVOut player_vs(uint vid [[vertex_id]],
                             uint iid [[instance_id]],
@@ -486,56 +519,93 @@ vertex PlayerVOut player_vs(uint vid [[vertex_id]],
                             constant FrameUniforms& frame [[buffer(BI_FRAME)]])
 {
     constexpr float2 corners[6] = {float2(0, 0), float2(1, 0), float2(1, 1), float2(1, 1), float2(0, 1), float2(0, 0)};
-    const uint face = vid / 6;                 // +x -x +y -y +z -z
+    const uint box = vid / 36;
+    const uint part = box % 6;
+    const bool outer = box >= 6;
+    const uint face = (vid % 36) / 6;          // +x -x +y -y +z -z: front back top bottom right left
     const uint axis = face / 2;
     const float side = (face & 1) == 0 ? 1.0f : -1.0f;
     const float2 corner = corners[vid % 6];
     float3 normal = 0.0f;
     normal[axis] = side;
-    float3 p; // unit box standing on the origin
-    p[axis] = side * 0.5f;
-    p[(axis + 1) % 3] = corner.x - 0.5f;
-    p[(axis + 2) % 3] = corner.y - 0.5f;
+    float3 unit; // 0..1 in the box
+    unit[axis] = side > 0.0f ? 1.0f : 0.0f;
+    unit[(axis + 1) % 3] = corner.x;
+    unit[(axis + 2) % 3] = corner.y;
+
+    // Skin coordinates of the face (the usual unwrap: right, front, left, back in a row under top, bottom).
+    const float3 size = kPartSize[part];
+    const float D = size.x, H = size.y, W = size.z;
+    const float3 f = unit * size;
+    float2 texel;
+    switch (face) {
+        case 0: texel = float2(D + W - f.z, D + H - f.y); break;
+        case 1: texel = float2(2.0f * D + W + f.z, D + H - f.y); break;
+        case 2: texel = float2(D + W - f.z, f.x); break;
+        case 3: texel = float2(D + 2.0f * W - f.z, f.x); break;
+        case 4: texel = float2(f.x, D + H - f.y); break;
+        default: texel = float2(2.0f * D + W - f.x, D + H - f.y); break;
+    }
 
     const PlayerInstance player = players[iid];
     PlayerVOut out;
-    out.facePos = float2(p.z + 0.5f, p.y + 0.5f);
-    out.front = face == 0 ? 1.0f : 0.0f;
-    p = (p + float3(0.0f, 0.5f, 0.0f)) * player.size.xyz;
-    // +x of the box points along the player's view direction (cos yaw, 0, sin yaw).
-    const float c = cos(player.feet.w), s = sin(player.feet.w);
-    out.worldPos = player.feet.xyz + float3(c * p.x - s * p.z, p.y, s * p.x + c * p.z);
-    out.normal = float3(c * normal.x - s * normal.z, normal.y, s * normal.x + c * normal.z);
+    out.uv = ((outer ? kOuterUV[part] : kInnerUV[part]) + texel) / 64.0f;
+    const float inflate = outer ? (part == 0 ? 0.5f : 0.25f) : 0.0f;
+    const float3 pivot = kPartPivot[part];
+    float3 p = kPartMin[part] - inflate + unit * (size + 2.0f * inflate);
+    p = posePart(p - pivot, part, player) + pivot;
+    normal = posePart(normal, part, player);
+    // Sneaking: the body leans forward from the neck, the upper body goes down and the legs back.
+    const float sneak = player.head.y;
+    if (part == 1) {
+        p = rotateZ(p - float3(0, 24, 0), -0.5f * sneak) + float3(0, 24, 0);
+        normal = rotateZ(normal, -0.5f * sneak);
+    }
+    if (part <= 3) p.y -= 3.2f * sneak;
+    else p.x -= 4.0f * sneak;
+    if (player.tint.w > 0.5f) { // dead: on its side
+        p = rotateX(p, M_PI_F * 0.5f) + float3(0.0f, 4.0f, 0.0f);
+        normal = rotateX(normal, M_PI_F * 0.5f);
+    }
+    p *= kPixel;
+    out.worldPos = player.feet.xyz + rotateY(p, player.feet.w);
+    out.normal = rotateY(normal, player.feet.w);
     out.position = frame.viewProj * float4(out.worldPos, 1.0f);
-    out.color = player.color.rgb;
+    out.tint = player.tint.rgb;
     return out;
 }
 
-// A dark visor shows which way the player looks.
-inline float3 playerAlbedo(PlayerVOut in)
+constexpr sampler skinSampler(filter::nearest, address::clamp_to_edge);
+
+inline float3 playerAlbedo(PlayerVOut in, texture2d<float> skin)
 {
-    const bool visor = in.front > 0.5f && in.facePos.y > 0.80f && in.facePos.y < 0.92f && abs(in.facePos.x - 0.5f) < 0.4f;
-    return visor ? in.color * 0.2f : in.color;
+    const float4 texel = skin.sample(skinSampler, in.uv);
+    if (texel.a < 0.5f) discard_fragment(); // empty pixels of the outer layer
+    return texel.rgb * in.tint;
 }
 
-fragment GBufferOut player_gbuffer_fs(PlayerVOut in [[stage_in]], constant FrameUniforms& frame [[buffer(BI_FRAME)]])
+fragment GBufferOut player_gbuffer_fs(PlayerVOut in [[stage_in]],
+                                      constant FrameUniforms& frame [[buffer(BI_FRAME)]],
+                                      texture2d<float> skin [[texture(1)]])
 {
     GBufferOut out;
+    out.albedo = float4(playerAlbedo(in, skin), 1.0f);
     out.distance = max(length(in.worldPos - frame.cameraPos), 1e-4f);
     out.normal = float4(normalize(in.normal), 0.0f);
-    out.albedo = float4(playerAlbedo(in), 1.0f);
     return out;
 }
 
 fragment float4 player_forward_fs(PlayerVOut in [[stage_in]],
                                   constant FrameUniforms& frame [[buffer(BI_FRAME)]],
                                   texture2d<float> sky [[texture(0)]],
+                                  texture2d<float> skin [[texture(1)]],
                                   device const LightGrid* lights [[buffer(BI_LIGHTS)]])
 {
+    const float3 albedo = playerAlbedo(in, skin);
     const float3 toFrag = in.worldPos - frame.cameraPos;
     const float distance = max(length(toFrag), 1e-4f);
     const float3 n = normalize(in.normal);
     const float3 diff = directLight(frame, n);
-    const float3 color = combineLight(frame.ambientLight + diff, blockLightUnshadowed(lights, in.worldPos, n)) * playerAlbedo(in);
+    const float3 color = combineLight(frame.ambientLight + diff, blockLightUnshadowed(lights, in.worldPos, n)) * albedo;
     return float4(mix(color, skyColor(frame, sky, toFrag / distance), fogFactor(frame, distance)), 1.0f);
 }

@@ -29,21 +29,24 @@ namespace {
         return r;
     }
 
-    // Fills one instance per remote player (dead players lie flat).
+    // Fills one instance per remote player (dead players lie on their side).
     std::vector<PlayerInstance> playerInstances(const std::unordered_map<uint32_t, RemotePlayer>* players,
                                                 const glm::vec3& cameraPos) {
         std::vector<PlayerInstance> instances;
         if (players == nullptr) return instances;
         for (const auto& entry : *players) {
             const RemotePlayer& p = entry.second;
-            const glm::vec3 feet = p.smoothPosition() - glm::vec3(0.0f, 1.75f, 0.0f);
+            const glm::vec3 feet = p.feet();
             // Everyone spawns at the same spot: don't block the view from inside another player.
             const glm::vec3 offset = cameraPos - feet;
             if (!p.dead && glm::length(glm::vec2(offset.x, offset.z)) < 0.55f && offset.y > -0.2f && offset.y < 1.95f) continue;
+            const float hurt = p.hurtTimer / RemotePlayer::HURT_SECONDS;
             PlayerInstance instance{};
-            instance.feet = cm_float4(feet.x, feet.y, feet.z, glm::radians(p.yaw));
-            instance.size = p.dead ? cm_float4(0.9f, 0.1f, 0.9f, 0.0f) : cm_float4(0.6f, 1.75f, 0.6f, 0.0f);
-            instance.color = p.dead ? cm_float4(0.8f, 0.1f, 0.1f, 1.0f) : cm_float4(0.2f, 0.6f, 1.0f, 1.0f);
+            instance.feet = cm_float4(feet.x, feet.y, feet.z, glm::radians(p.bodyYaw));
+            instance.pose = cm_float4(p.walkPhase, p.dead ? 0.0f : p.walkAmount, glm::radians(glm::clamp(p.pitch, -89.0f, 89.0f)), p.swing);
+            instance.tint = p.dead ? cm_float4(1.0f, 0.45f, 0.45f, 1.0f)
+                                   : cm_float4(1.0f, 1.0f - 0.6f * hurt, 1.0f - 0.6f * hurt, 0.0f);
+            instance.head = cm_float4(glm::radians(RemotePlayer::wrapDegrees(p.yaw - p.bodyYaw)), p.dead ? 0.0f : p.sneakAmount, 0.0f, 0.0f);
             instances.push_back(instance);
         }
         return instances;
@@ -78,6 +81,7 @@ void SceneRenderer::initialiseTextures() {
     inventoryTexture = new Texture("../resources/gui/inventory.png");
     // Upper half of a CC0 panorama (see readme), turned so its sun glow matches the sun at noon.
     skyTexture = new Texture("../resources/texture/sky.jpg");
+    playerSkinTexture = new Texture("../resources/texture/steve.png");
     cursorBlock = new CursorBlock();
     heldItem = new HeldItem();
 
@@ -227,7 +231,34 @@ void SceneRenderer::renderHud() const{
             textRenderer->renderText(text, x, static_cast<float>(textHeight) * 0.5f, glm::vec3(1.0f, 0.2f, 0.2f), 1.0f, scale);
         }
     }
+    renderNameTags();
     if (chat != nullptr) chat->render(*textRenderer, textWidth, textHeight, glfwGetTime());
+}
+
+// Names above the heads of the other players.
+void SceneRenderer::renderNameTags() const {
+    if (remotePlayers == nullptr) return;
+    constexpr float maxDistance = 64.0f;
+    const float width = static_cast<float>(textRenderer->layoutWidth());
+    const float height = static_cast<float>(textRenderer->layoutHeight());
+    for (const auto& entry : *remotePlayers) {
+        const RemotePlayer& p = entry.second;
+        if (p.dead || p.username.empty()) continue;
+        // Positions are at eye level; the head ends a little above.
+        const glm::vec3 above = p.smoothPosition() + glm::vec3(0.0f, 0.45f, 0.0f);
+        const float distance = glm::distance(above, camera.position);
+        if (distance > maxDistance || distance < 0.6f) continue;
+        const glm::vec4 clip = nameTagViewProj * glm::vec4(above, 1.0f);
+        if (clip.w <= 0.0f) continue;
+        const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+        if (std::abs(ndc.x) > 1.2f || std::abs(ndc.y) > 1.2f) continue;
+        const float scale = glm::clamp(8.0f / distance, 0.6f, 1.2f);
+        const float x = (ndc.x * 0.5f + 0.5f) * width - textRenderer->measureTextWidth(p.username, scale) * 0.5f;
+        const float y = (0.5f - ndc.y * 0.5f) * height;
+        const float alpha = 1.0f - glm::smoothstep(maxDistance * 0.75f, maxDistance, distance);
+        textRenderer->renderText(p.username, x + scale, y + scale, glm::vec3(0.0f), alpha, scale);
+        textRenderer->renderText(p.username, x, y, glm::vec3(1.0f), alpha, scale);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -281,6 +312,7 @@ void SceneRenderer::renderFrame(const World& world) {
     proj = glm::perspectiveRH_ZO(glm::radians(cameraFovY), static_cast<float>(width) / static_cast<float>(height),
                                  cameraNearPlane, cameraFarPlane);
     const glm::mat4 viewProj = proj * view;
+    nameTagViewProj = viewProj;
     const bool inWater = player.isHeadInWater();
 
     // Path tracer accumulation restarts when the camera, the geometry or the targets change.
@@ -377,6 +409,7 @@ void SceneRenderer::renderFrame(const World& world) {
     input.lights = blockLights.buffer();
     input.hasLights = !blockLights.empty();
     input.players = playerInstances(remotePlayers, camera.position);
+    input.playerSkin = playerSkinTexture;
     input.hasOutline = hasOutline;
     input.outlineVertices = outlineVertices;
     input.outlineIndices = outlineIndices;

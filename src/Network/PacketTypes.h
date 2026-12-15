@@ -21,6 +21,8 @@ namespace PacketType {
     static const uint8_t S2C_PLAYER_LEAVE = 0x11;
     static const uint8_t S2C_PLAYER_POSITION = 0x12;
     static const uint8_t C2S_PLAYER_POSITION = 0x13;
+    static const uint8_t C2S_SWING = 0x14; // the arm swung: placing, breaking or hitting (no payload)
+    static const uint8_t S2C_SWING = 0x15; // player id
     static const uint8_t C2S_BLOCK_CHANGE = 0x20;
     static const uint8_t S2C_BLOCK_CHANGE = 0x21;
     static const uint8_t S2C_CHUNK_DATA = 0x30;
@@ -84,7 +86,12 @@ struct PlayerLeavePayload {
 struct PlayerPositionPayload {
     uint32_t playerId;
     float x, y, z, yaw, pitch;
+    uint8_t flags = 0; // PlayerFlags; older versions don't send the byte
 };
+
+namespace PlayerFlags {
+    static const uint8_t SNEAKING = 0x01;
+}
 
 struct BlockChangePayload {
     int32_t x, y, z;
@@ -190,8 +197,9 @@ inline bool deserializeChunkData(const std::vector<uint8_t>& payload, ChunkDataP
     return true;
 }
 
-inline std::vector<uint8_t> serializePlayerPosition(float x, float y, float z, float yaw, float pitch) {
-    std::vector<uint8_t> payload(20);
+inline std::vector<uint8_t> serializePlayerPosition(float x, float y, float z, float yaw, float pitch, uint8_t flags = 0) {
+    std::vector<uint8_t> payload(21);
+    payload[20] = flags;
     uint32_t nx = htonf(x);
     uint32_t ny = htonf(y);
     uint32_t nz = htonf(z);
@@ -264,6 +272,7 @@ inline bool deserializePlayerPosition(const std::vector<uint8_t>& payload, Playe
     out.z = ntohf(rawZ);
     out.yaw = ntohf(rawYaw);
     out.pitch = ntohf(rawPitch);
+    out.flags = payload.size() > 24 ? payload[24] : 0;
     return true;
 }
 
