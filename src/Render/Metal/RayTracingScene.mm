@@ -252,7 +252,7 @@ namespace gfx {
         tlasDesc.instanceCount = instanceCount;
         tlasDesc.instanceDescriptorBuffer = instanceDescriptors[slot];
         tlasDesc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeDefault;
-        tlasDesc.usage = MTLAccelerationStructureUsagePreferFastIntersection;
+        if (@available(macOS 26.0, *)) tlasDesc.usage = MTLAccelerationStructureUsagePreferFastIntersection;
 
         const MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:tlasDesc];
         if (tlasSlots[slot] == nil || tlasSlots[slot].size < sizes.accelerationStructureSize) {

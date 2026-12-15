@@ -2,8 +2,9 @@ cmake_minimum_required(VERSION 3.22...4.1)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 if(APPLE)
-    # MetalFX temporal denoiser (path tracer) needs macOS 26+.
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING "Minimum macOS version")
+    # macOS 15 for Metal residency sets. The MetalFX temporal denoiser (path tracer) needs macOS 26
+    # and is only used when it is there: older systems path trace without it.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -110,7 +111,7 @@ if(CRAFTMINE_METAL)
         add_custom_command(
                 OUTPUT ${METAL_AIR}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/metal
-                COMMAND xcrun -sdk macosx metal -std=metal3.1 -mmacosx-version-min=26.0
+                COMMAND xcrun -sdk macosx metal -std=metal3.1 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}
                         -I ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
                         -I ${CMAKE_CURRENT_SOURCE_DIR}/resources/metal
                         -c ${METAL_SRC} -o ${METAL_AIR}
@@ -248,7 +249,7 @@ if(CRAFTMINE_METAL)
     add_dependencies(CraftMine CraftMineShaders)
     target_link_libraries(CraftMine PRIVATE
             "-framework Metal"
-            "-framework MetalFX"
+            "-weak_framework MetalFX"
             "-framework QuartzCore"
             "-framework Cocoa"
     )

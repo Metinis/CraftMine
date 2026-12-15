@@ -250,7 +250,7 @@ struct gfx::MetalRenderer::State {
     id<MTLTexture> ptNormal = nil;
     id<MTLTexture> ptRoughness = nil;
     id<MTLTexture> denoised = nil;       // full resolution MetalFX output
-    id<MTLFXTemporalDenoisedScaler> denoiser = nil;
+    id denoiser = nil;                   // id<MTLFXTemporalDenoisedScaler>, macOS 26+ only
 
     // Auto exposure: [0] measured average luminance, [1] current exposure
     id<MTLBuffer> exposure = nil;
@@ -306,8 +306,49 @@ struct gfx::MetalRenderer::State {
     }
 
     void createDenoiser(int outWidth, int outHeight) {
-        id<MTLDevice> device = gfx::context().device;
         denoiser = nil;
+        if (@available(macOS 26.0, *)) {
+            createDenoiserMacOS26(outWidth, outHeight);
+        } else {
+            std::cout << "[Renderer] MetalFX denoiser needs macOS 26; path tracer runs without it" << std::endl;
+        }
+
+        auto usage = [&](MTLTextureUsage required) {
+            return required | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        };
+        MTLTextureUsage color = 0, depth = 0, motion = 0, diffuse = 0, specular = 0, normal = 0, roughness = 0, output = 0;
+        if (@available(macOS 26.0, *)) {
+            if (id<MTLFXTemporalDenoisedScaler> fx = denoiser) {
+                color = fx.colorTextureUsage;
+                depth = fx.depthTextureUsage;
+                motion = fx.motionTextureUsage;
+                diffuse = fx.diffuseAlbedoTextureUsage;
+                specular = fx.specularAlbedoTextureUsage;
+                normal = fx.normalTextureUsage;
+                roughness = fx.roughnessTextureUsage;
+                output = fx.outputTextureUsage;
+            }
+        }
+        const bool fx = denoiser != nil;
+        ptColor = makeTexture(MTLPixelFormatRGBA16Float, ptWidth, ptHeight, usage(color));
+        ptDepthLinear = makeTexture(MTLPixelFormatR32Float, ptWidth, ptHeight, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+        ptDepth = makeTexture(MTLPixelFormatDepth32Float, ptWidth, ptHeight,
+                              depth | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+        ptMotion = makeTexture(MTLPixelFormatRG16Float, ptWidth, ptHeight, usage(motion));
+        ptDiffuseAlbedo = makeTexture(MTLPixelFormatRGBA8Unorm, ptWidth, ptHeight, usage(diffuse));
+        ptSpecularAlbedo = makeTexture(MTLPixelFormatRGBA8Unorm, ptWidth, ptHeight, usage(specular));
+        ptNormal = makeTexture(MTLPixelFormatRGBA16Float, ptWidth, ptHeight, usage(normal));
+        ptRoughness = makeTexture(MTLPixelFormatR16Float, ptWidth, ptHeight, usage(roughness));
+        denoised = fx ? makeTexture(MTLPixelFormatRGBA16Float, outWidth, outHeight, output | MTLTextureUsageShaderRead) : nil;
+        if (fx) {
+            std::cout << "[Renderer] MetalFX denoiser enabled (" << ptWidth << "x" << ptHeight << " -> "
+                      << outWidth << "x" << outHeight << ")" << std::endl;
+        }
+    }
+
+    API_AVAILABLE(macos(26.0))
+    void createDenoiserMacOS26(int outWidth, int outHeight) {
+        id<MTLDevice> device = gfx::context().device;
 
         MTLFXTemporalDenoisedScalerDescriptor* d = [MTLFXTemporalDenoisedScalerDescriptor new];
         d.colorTextureFormat = MTLPixelFormatRGBA16Float;
@@ -336,26 +377,6 @@ struct gfx::MetalRenderer::State {
         } else {
             denoiser = [d newTemporalDenoisedScalerWithDevice:device];
             if (denoiser == nil) std::cout << "[Renderer] Failed to create the MetalFX denoiser" << std::endl;
-        }
-
-        auto usage = [&](MTLTextureUsage required) {
-            return required | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        };
-        const bool fx = denoiser != nil;
-        ptColor = makeTexture(MTLPixelFormatRGBA16Float, ptWidth, ptHeight, usage(fx ? denoiser.colorTextureUsage : 0));
-        ptDepthLinear = makeTexture(MTLPixelFormatR32Float, ptWidth, ptHeight, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-        ptDepth = makeTexture(MTLPixelFormatDepth32Float, ptWidth, ptHeight,
-                              (fx ? denoiser.depthTextureUsage : 0) | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
-        ptMotion = makeTexture(MTLPixelFormatRG16Float, ptWidth, ptHeight, usage(fx ? denoiser.motionTextureUsage : 0));
-        ptDiffuseAlbedo = makeTexture(MTLPixelFormatRGBA8Unorm, ptWidth, ptHeight, usage(fx ? denoiser.diffuseAlbedoTextureUsage : 0));
-        ptSpecularAlbedo = makeTexture(MTLPixelFormatRGBA8Unorm, ptWidth, ptHeight, usage(fx ? denoiser.specularAlbedoTextureUsage : 0));
-        ptNormal = makeTexture(MTLPixelFormatRGBA16Float, ptWidth, ptHeight, usage(fx ? denoiser.normalTextureUsage : 0));
-        ptRoughness = makeTexture(MTLPixelFormatR16Float, ptWidth, ptHeight, usage(fx ? denoiser.roughnessTextureUsage : 0));
-        denoised = fx ? makeTexture(MTLPixelFormatRGBA16Float, outWidth, outHeight,
-                                    denoiser.outputTextureUsage | MTLTextureUsageShaderRead) : nil;
-        if (fx) {
-            std::cout << "[Renderer] MetalFX denoiser enabled (" << ptWidth << "x" << ptHeight << " -> "
-                      << outWidth << "x" << outHeight << ")" << std::endl;
         }
     }
 
@@ -674,6 +695,7 @@ namespace gfx {
         }
 
         // --- 2b. MetalFX denoise + upscale (path tracer) ------------------------------
+        if (@available(macOS 26.0, *)) {
         if (mode == RenderMode::PathTrace && s.denoiser != nil) {
             // Depth formats can't be written from compute: copy the kernel's depth with a tiny pass.
             MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -712,6 +734,7 @@ namespace gfx {
             fx.viewToClipMatrix = toSimd(u.proj);
             fx.shouldResetHistory = input.resetPathTraceHistory;
             [fx encodeToCommandBuffer:cb];
+        }
         }
 
         // --- 3. Forward pass into the scene target: outline, water, toolbar ----------
