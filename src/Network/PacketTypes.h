@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #ifdef _WIN32
@@ -34,6 +36,17 @@ namespace PacketType {
     static const uint8_t S2C_PLAYER_DIED = 0x52;
     static const uint8_t S2C_PLAYER_RESPAWN = 0x53;
     static const uint8_t S2C_TIME = 0x60; // only from hosts inside the game
+    // Herobrine: the game he stalks owns him and sends his state; the others draw him.
+    static const uint8_t C2S_HEROBRINE = 0x80;        // HerobrinePayload without the owner
+    static const uint8_t S2C_HEROBRINE = 0x81;        // HerobrinePayload
+    static const uint8_t C2S_HEROBRINE_SUMMON = 0x82; // target player id; only from the host
+    static const uint8_t S2C_HEROBRINE_SUMMON = 0x83; // to the target: appear near you
+    static const uint8_t C2S_HEROBRINE_HIT = 0x84;    // someone hit at him: he vanishes for all
+    static const uint8_t C2S_DAMAGE = 0x90; // f32 amount, u8 DamageCause: hurt by the surroundings (survival)
+    static const uint8_t C2S_SHOOT = 0x91;  // ShotPayload without the shooter: a pistol shot
+    static const uint8_t S2C_SHOT = 0x92;   // ShotPayload: someone else shot (hole, flash, recoil)
+    static const uint8_t C2S_GIVE = 0x93;   // GivePayload, `player` = who gets it
+    static const uint8_t S2C_GIVE = 0x94;   // GivePayload, `player` = who gave it
     static const uint8_t C2S_PING = 0x70;
     static const uint8_t S2C_PONG = 0x71;
 }
@@ -91,6 +104,8 @@ struct PlayerPositionPayload {
 
 namespace PlayerFlags {
     static const uint8_t SNEAKING = 0x01;
+    static const uint8_t CREATIVE = 0x02; // can't be hurt
+    static const uint8_t PISTOL = 0x04;   // holds the pistol
 }
 
 struct BlockChangePayload {
@@ -104,6 +119,12 @@ struct ChatMessagePayload {
     std::string message;
 };
 
+struct HerobrinePayload {
+    uint32_t ownerId = 0;
+    bool present = false;
+    float x = 0, y = 0, z = 0, yaw = 0, pitch = 0; // feet, degrees
+};
+
 struct AttackPayload {
     uint32_t targetId;
 };
@@ -115,7 +136,27 @@ struct HealthUpdatePayload {
 
 struct PlayerDiedPayload {
     uint32_t playerId;
-    uint32_t killerId;
+    uint32_t killerId;  // 0 = the surroundings, see cause
+    uint8_t cause = 0;  // DamageCause; older versions don't send it
+};
+
+struct ShotPayload {
+    uint32_t shooter = 0;
+    uint32_t target = 0;    // player hit, 0 = none
+    bool blockHit = false;  // the position and face are of a block
+    float x = 0, y = 0, z = 0;
+    uint8_t face = 0;       // normal of the face: 0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z
+};
+
+struct GivePayload {
+    uint32_t player = 0;
+    uint8_t item = 0;
+    uint8_t count = 0;
+};
+
+struct DamagePayload {
+    float amount;
+    uint8_t cause;
 };
 
 struct PlayerRespawnPayload {
@@ -335,6 +376,7 @@ inline bool deserializePlayerDied(const std::vector<uint8_t>& payload, PlayerDie
     std::memcpy(&rawKiller, payload.data() + 4, 4);
     out.playerId = ntohl(rawPlayer);
     out.killerId = ntohl(rawKiller);
+    out.cause = payload.size() > 8 ? payload[8] : 0;
     return true;
 }
 
@@ -399,11 +441,78 @@ inline std::vector<uint8_t> serializeServerChatMessage(const uint32_t playerId, 
     return payload;
 }
 
-inline std::vector<uint8_t> serializePlayerDied(const uint32_t playerId, const uint32_t killerId) {
+inline std::vector<uint8_t> serializePlayerDied(const uint32_t playerId, const uint32_t killerId, const uint8_t cause = 0) {
     std::vector<uint8_t> payload;
     appendU32(payload, playerId);
     appendU32(payload, killerId);
+    payload.push_back(cause);
     return payload;
+}
+
+// The shooter only from the server.
+inline std::vector<uint8_t> serializeShot(const ShotPayload& shot, const bool withShooter) {
+    std::vector<uint8_t> payload;
+    if (withShooter) appendU32(payload, shot.shooter);
+    appendU32(payload, shot.target);
+    payload.push_back(shot.blockHit ? 1 : 0);
+    for (const float value : {shot.x, shot.y, shot.z}) appendFloat(payload, value);
+    payload.push_back(shot.face);
+    return payload;
+}
+
+inline bool deserializeShot(const std::vector<uint8_t>& payload, ShotPayload& out, const bool withShooter) {
+    const size_t start = withShooter ? 4 : 0;
+    if (payload.size() < start + 4 + 1 + 12 + 1) return false;
+    uint32_t raw;
+    if (withShooter) {
+        std::memcpy(&raw, payload.data(), 4);
+        out.shooter = ntohl(raw);
+    }
+    std::memcpy(&raw, payload.data() + start, 4);
+    out.target = ntohl(raw);
+    out.blockHit = payload[start + 4] != 0;
+    float* values[] = {&out.x, &out.y, &out.z};
+    for (int i = 0; i < 3; ++i) {
+        std::memcpy(&raw, payload.data() + start + 5 + i * 4, 4);
+        *values[i] = ntohf(raw);
+        if (!std::isfinite(*values[i])) return false;
+    }
+    out.face = std::min<uint8_t>(payload[start + 17], 5);
+    return true;
+}
+
+inline std::vector<uint8_t> serializeGive(const GivePayload& give) {
+    std::vector<uint8_t> payload;
+    appendU32(payload, give.player);
+    payload.push_back(give.item);
+    payload.push_back(give.count);
+    return payload;
+}
+
+inline bool deserializeGive(const std::vector<uint8_t>& payload, GivePayload& out) {
+    if (payload.size() < 6) return false;
+    uint32_t raw;
+    std::memcpy(&raw, payload.data(), 4);
+    out.player = ntohl(raw);
+    out.item = payload[4];
+    out.count = payload[5];
+    return true;
+}
+
+inline std::vector<uint8_t> serializeDamage(const float amount, const uint8_t cause) {
+    std::vector<uint8_t> payload;
+    appendFloat(payload, amount);
+    payload.push_back(cause);
+    return payload;
+}
+
+inline bool deserializeDamage(const std::vector<uint8_t>& payload, DamagePayload& out) {
+    if (payload.size() < 5) return false;
+    uint32_t raw;
+    std::memcpy(&raw, payload.data(), 4);
+    out.amount = ntohf(raw);
+    out.cause = payload[4];
+    return std::isfinite(out.amount) && out.amount > 0.0f && out.amount <= 100.0f;
 }
 
 inline std::vector<uint8_t> serializeChunkData(const int32_t chunkX, const int32_t chunkZ, const std::vector<uint8_t>& compressed) {
@@ -466,6 +575,38 @@ inline bool deserializeAttack(const std::vector<uint8_t>& payload, AttackPayload
     uint32_t rawId;
     std::memcpy(&rawId, payload.data(), 4);
     out.targetId = ntohl(rawId);
+    return true;
+}
+
+// Without the owner from the owner, with it from the server.
+inline std::vector<uint8_t> serializeHerobrine(const HerobrinePayload& h, const bool withOwner) {
+    std::vector<uint8_t> payload;
+    if (withOwner) appendU32(payload, h.ownerId);
+    payload.push_back(h.present ? 1 : 0);
+    for (const float value : {h.x, h.y, h.z, h.yaw, h.pitch}) appendFloat(payload, value);
+    return payload;
+}
+
+inline bool deserializeHerobrine(const std::vector<uint8_t>& payload, HerobrinePayload& out, const bool withOwner) {
+    size_t offset = 0;
+    if (payload.size() < (withOwner ? 4u : 0u) + 1u + 20u) return false;
+    uint32_t raw;
+    if (withOwner) {
+        std::memcpy(&raw, payload.data(), 4);
+        out.ownerId = ntohl(raw);
+        offset = 4;
+    }
+    out.present = payload[offset] != 0;
+    offset += 1;
+    float* values[] = {&out.x, &out.y, &out.z, &out.yaw, &out.pitch};
+    for (float* value : values) {
+        std::memcpy(&raw, payload.data() + offset, 4);
+        *value = ntohf(raw);
+        offset += 4;
+    }
+    for (float* value : values) {
+        if (!std::isfinite(*value)) return false;
+    }
     return true;
 }
 

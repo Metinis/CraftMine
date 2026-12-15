@@ -1,3 +1,4 @@
+#include "Items/Items.h"
 #include <filesystem>
 #include <unordered_set>
 #include "Chunk.h"
@@ -282,6 +283,7 @@ bool World::PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirectio
     glm::ivec3 lastEmptyPos;
     Chunk* currentChunk;
 
+    if (player.getBlockID() == 0 || Items::isItem(static_cast<unsigned char>(player.getBlockID()))) return false; // nothing to place
     // Raycast to find the block to place the face on
     if (RaycastBlockPos(rayOrigin, rayDirection, localPos, currentChunk, lastEmptyPos) &&
         !player.checkCollisionWithBlockLocal(lastEmptyPos)){
@@ -326,12 +328,13 @@ void World::applyServerBlockChange(const glm::ivec3 pos, const unsigned char blo
     if (localPos.z == 0) updateNeighbour({0, -1});
     if (localPos.z == Chunk::SIZE - 1) updateNeighbour({0, 1});
 }
-bool World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const{
+unsigned char World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const{
 
     glm::ivec3 localPos;
     Chunk* currentChunk;
     if(RaycastBlockPos(rayOrigin, rayDirection, localPos, currentChunk))
     {
+        const unsigned char brokenID = currentChunk->GetBlockID(localPos);
         if(currentChunk->GetBlockID(localPos) == 45) {
             currentChunk->SetBlock(localPos, 0);
             const auto worldPos = glm::ivec3(localPos.x + currentChunk->chunkPosition.x * Chunk::SIZE, localPos.y, localPos.z + currentChunk->chunkPosition.y * Chunk::SIZE);
@@ -369,9 +372,9 @@ bool World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirectio
         {
             WorldThreading::updateLoadData(tempChunk2);
         }
-        return true;
+        return brokenID;
     }
-    return false;
+    return 0;
 }
 
 void World::LoadThreadDataToMain()

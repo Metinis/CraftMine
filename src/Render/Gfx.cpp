@@ -80,12 +80,13 @@ namespace gfx {
     }
 
     void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness,
-                   const Buffer& indices, const int indexCount, const glm::mat4& model, const Texture& texture, const glm::vec3& light) {
+                   const Buffer& indices, const int indexCount, const glm::mat4& model, const Texture& texture, const glm::vec3& light,
+                   const ItemDrawOptions& options) {
         if (!positions.valid() || !uvs.valid() || !brightness.valid() || !indices.valid() || indexCount <= 0) return;
         ModelUniforms m;
         m.model = model;
         m.light = glm::vec4(light, 0.0f);
-        gBackend->drawItems(positions, uvs, brightness, indices, indexCount, m, texture);
+        gBackend->drawItems(positions, uvs, brightness, indices, indexCount, m, texture, options);
     }
 
     void drawText(const std::vector<glm::vec4>& vertices, const glm::vec4& color, const Texture& atlas) {
@@ -96,8 +97,8 @@ namespace gfx {
 // ---------------------------------------------------------------------------
 // Texture
 // ---------------------------------------------------------------------------
-Texture::Texture(const unsigned char* rgba, const int width, const int height) : w(width), h(height) {
-    impl = gfx::backend().createTexture({rgba}, w, h, false);
+Texture::Texture(const unsigned char* rgba, const int width, const int height, const bool isArray) : w(width), h(height), array(isArray) {
+    impl = gfx::backend().createTexture({rgba}, w, h, isArray);
 }
 
 Texture::Texture(const char* fileLocation) : Texture(std::vector<std::string>{fileLocation}, false) {}

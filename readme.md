@@ -172,3 +172,4 @@ Feel free to leave more suggestions (please be reasonable)
 - Multiplayer: [cmyui](https://github.com/cmyui)
 - Font (`resources/fonts/default.ttf`): Liberation Mono
 - Sky (`resources/texture/sky.jpg`): cropped and color graded from [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) by Poly Haven, CC0
+- Pistol and arms (`resources/models/fps_pistol_animations.glb`): ["FPS pistol animations"](https://sketchfab.com/3d-models/fps-pistol-animations-0d7a343dcb6f401197a73c91aee93f6d) by [Cransh](https://sketchfab.com/ccransh), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Used as is; the game shrinks its textures when loading

@@ -341,6 +341,84 @@ fragment float4 outline_fs()
     return float4(0.0f, 0.0f, 0.0f, 0.5f);
 }
 
+// Bullet holes: a dark round mark with a soft rim on a block face.
+struct BulletHoleVOut {
+    float4 position [[position]];
+    float2 local;               // -1..1 across the mark
+    float opacity [[flat]];
+};
+
+inline float3 holeTangent(float3 n)
+{
+    return normalize(cross(n, abs(n.y) < 0.99f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f)));
+}
+
+vertex BulletHoleVOut bullet_hole_vs(uint vid [[vertex_id]],
+                                     uint iid [[instance_id]],
+                                     constant BulletHoleInstance* holes [[buffer(BI_INSTANCES)]],
+                                     constant FrameUniforms& frame [[buffer(BI_FRAME)]])
+{
+    constexpr float2 corners[6] = {float2(-1, -1), float2(1, -1), float2(1, 1), float2(1, 1), float2(-1, 1), float2(-1, -1)};
+    const BulletHoleInstance hole = holes[iid];
+    const float3 n = hole.normal.xyz;
+    const float3 t = holeTangent(n), b = cross(n, t);
+    const float c = cos(hole.normal.w), s = sin(hole.normal.w);
+    const float2 corner = corners[vid];
+    const float2 turned = float2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
+    BulletHoleVOut out;
+    out.position = frame.viewProj * float4(hole.position.xyz + n * 0.004f + (t * turned.x + b * turned.y) * 0.07f, 1.0f);
+    out.local = corner;
+    out.opacity = hole.position.w;
+    return out;
+}
+
+fragment float4 bullet_hole_fs(BulletHoleVOut in [[stage_in]])
+{
+    const float r = length(in.local);
+    const float hole = 1.0f - smoothstep(0.38f, 0.48f, r);              // the dark middle
+    const float rim = (1.0f - smoothstep(0.48f, 1.0f, r)) * 0.45f;      // scorched around it
+    const float alpha = max(hole * 0.92f, rim) * in.opacity;
+    if (alpha < 0.01f) discard_fragment();
+    return float4(float3(0.04f, 0.035f, 0.03f), alpha);
+}
+
+// A block being broken: a slightly larger cube with a crack tile of the terrain atlas, blended over it.
+struct CrackVOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex CrackVOut crack_vs(uint vid [[vertex_id]],
+                          constant CrackUniforms& crack [[buffer(BI_MODEL)]],
+                          constant FrameUniforms& frame [[buffer(BI_FRAME)]])
+{
+    constexpr float2 corners[6] = {float2(0, 0), float2(1, 0), float2(1, 1), float2(1, 1), float2(0, 1), float2(0, 0)};
+    const uint face = vid / 6;
+    const uint axis = face / 2;
+    const float side = (face & 1) == 0 ? 1.0f : -1.0f;
+    const float2 corner = corners[vid % 6];
+    float3 p;
+    p[axis] = side * 0.5f;
+    p[(axis + 1) % 3] = corner.x - 0.5f;
+    p[(axis + 2) % 3] = corner.y - 0.5f;
+    const uint tile = uint(crack.block.w);
+    CrackVOut out;
+    out.position = frame.viewProj * float4(crack.block.xyz + p * 1.004f, 1.0f); // in front of the faces
+    out.uv = (float2(tile % 16u, tile / 16u) + float2(corner.x, 1.0f - corner.y)) / 16.0f;
+    return out;
+}
+
+fragment float4 crack_fs(CrackVOut in [[stage_in]],
+                         constant uint& layer [[buffer(0)]],
+                         texture2d_array<float> atlas [[texture(0)]])
+{
+    const float4 c = atlas.sample(atlasSampler, in.uv, layer);
+    if (c.a < 0.1f) discard_fragment();
+    // The grey crack pixels darken what is behind them, whatever its brightness.
+    const float lum = dot(c.rgb, float3(0.299f, 0.587f, 0.114f));
+    return float4(0.0f, 0.0f, 0.0f, clamp(1.4f - 2.0f * lum, 0.2f, 0.75f) * c.a);
+}
+
 // ---------------------------------------------------------------------------
 // Full screen passes
 // ---------------------------------------------------------------------------
@@ -465,7 +543,7 @@ fragment float4 text_fs(ScreenVOut in [[stage_in]],
                         constant float4& color [[buffer(0)]],
                         texture2d<float> atlas [[texture(0)]])
 {
-    return float4(color.rgb, color.a * atlas.sample(linearClamp, in.uv).a);
+    return float4(color.rgb, color.a * atlas.sample(nearestClamp, in.uv).a); // blocky font
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +556,7 @@ struct PlayerVOut {
     float3 normal;
     float2 uv;
     float3 tint [[flat]];
+    float skin [[flat]]; // layer
 };
 
 // Model space in skin pixels: x = forward, y = up, z = the player's right. Parts: head, body,
@@ -505,7 +584,9 @@ inline float3 posePart(float3 v, uint part, PlayerInstance player)
     const float swing = sin(sqrt(player.pose.w) * M_PI_F); // 0 when idle
     switch (part) {
         case 0: return rotateY(rotateZ(v, player.pose.z), player.head.x);
-        case 2: return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
+        case 2: // the right arm; aims where the head looks while holding the pistol (recoil after a shot)
+            if (player.head.w > 0.5f) return rotateY(rotateZ(v, M_PI_F * 0.5f + player.pose.z + swing * 0.35f), player.head.x);
+            return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
         case 3: return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
         case 4: return rotateZ(v, walk);
         case 5: return rotateZ(v, -walk);
@@ -572,36 +653,41 @@ vertex PlayerVOut player_vs(uint vid [[vertex_id]],
     out.normal = rotateY(normal, player.feet.w);
     out.position = frame.viewProj * float4(out.worldPos, 1.0f);
     out.tint = player.tint.rgb;
+    out.skin = player.head.z;
     return out;
 }
 
 constexpr sampler skinSampler(filter::nearest, address::clamp_to_edge);
 
-inline float3 playerAlbedo(PlayerVOut in, texture2d<float> skin)
+inline float4 playerTexel(PlayerVOut in, texture2d_array<float> skin)
 {
-    const float4 texel = skin.sample(skinSampler, in.uv);
+    const float4 texel = skin.sample(skinSampler, in.uv, uint(in.skin + 0.5f));
     if (texel.a < 0.5f) discard_fragment(); // empty pixels of the outer layer
-    return texel.rgb * in.tint;
+    return texel;
 }
 
 fragment GBufferOut player_gbuffer_fs(PlayerVOut in [[stage_in]],
                                       constant FrameUniforms& frame [[buffer(BI_FRAME)]],
-                                      texture2d<float> skin [[texture(1)]])
+                                      texture2d_array<float> skin [[texture(1)]])
 {
+    const float4 texel = playerTexel(in, skin);
+    const bool glow = texel.a < PLAYER_GLOW_ALPHA;
     GBufferOut out;
-    out.albedo = float4(playerAlbedo(in, skin), 1.0f);
+    out.albedo = float4(glow ? texel.rgb : texel.rgb * in.tint, 1.0f);
     out.distance = max(length(in.worldPos - frame.cameraPos), 1e-4f);
-    out.normal = float4(normalize(in.normal), 0.0f);
+    out.normal = float4(normalize(in.normal), glow ? float(MAT_EMISSIVE) : 0.0f);
     return out;
 }
 
 fragment float4 player_forward_fs(PlayerVOut in [[stage_in]],
                                   constant FrameUniforms& frame [[buffer(BI_FRAME)]],
                                   texture2d<float> sky [[texture(0)]],
-                                  texture2d<float> skin [[texture(1)]],
+                                  texture2d_array<float> skin [[texture(1)]],
                                   device const LightGrid* lights [[buffer(BI_LIGHTS)]])
 {
-    const float3 albedo = playerAlbedo(in, skin);
+    const float4 texel = playerTexel(in, skin);
+    if (texel.a < PLAYER_GLOW_ALPHA) return float4(texel.rgb, 1.0f);
+    const float3 albedo = texel.rgb * in.tint;
     const float3 toFrag = in.worldPos - frame.cameraPos;
     const float distance = max(length(toFrag), 1e-4f);
     const float3 n = normalize(in.normal);

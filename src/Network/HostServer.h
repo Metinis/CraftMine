@@ -64,6 +64,10 @@ private:
         bool dead = false;
         double lastAttack = -1e9;
         double respawnTime = 0.0;
+        bool creative = false;       // from the position packets: can't be hurt
+        double lastShot = -1e9;
+        double lastDamage = -1e9;
+        double nextRegeneration = 0.0;
         double connectTime = 0.0;
         double closeTime = 0.0; // rejected: time for the reason to arrive
 
@@ -92,6 +96,7 @@ private:
     std::vector<std::unique_ptr<Player>> players; // the host first
     std::vector<Packet> hostPackets;
     uint32_t nextId = HOST_ID + 1;
+    HerobrinePayload herobrine; // last state; ownerId 0 = none
 
     // Edits that are on their way into the save, by block.
     std::map<glm::ivec3, uint64_t, PosLess> savingEdits;
@@ -101,7 +106,11 @@ private:
     void handleHello(Player& player, const std::string& name);
     void handleAttack(Player& attacker, uint32_t targetId);
     void handleBlockChange(Player& player, const std::vector<uint8_t>& payload);
+    void handleHerobrine(Player& player, const std::vector<uint8_t>& payload);
+    void endHerobrine(); // his owner left
     void respawn(Player& player);
+    // Takes health; at 0 the player dies. `attacker` 0 = the surroundings, with `cause`.
+    void damage(Player& player, float amount, uint32_t attacker, uint8_t cause);
     void reject(Player& player, const std::string& reason);
     void updateChunks(Player& player);
     void finishJob(Result& result);

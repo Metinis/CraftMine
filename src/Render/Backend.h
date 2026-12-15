@@ -44,7 +44,14 @@ namespace gfx {
         bool hasLights = false;
         std::vector<PlayerInstance> players;
         const Texture* playerSkin = nullptr; // 64x64 skin of the players
-        bool hasOutline = false;       // block outline: 48 line indices
+        bool hasOutline = false;       // block outline, and the cracks of a block being broken: line indices
+        uint32_t outlineIndexCount = 48;
+        bool hasCrack = false;         // survival: the block being broken
+        CrackUniforms crack{};
+        std::vector<BulletHoleInstance> bulletHoles;
+        // Models in the world (other players' guns), with gfx::drawItems inside the forward pass:
+        // scene color and depth are bound, the world's depth is there to test against.
+        std::function<void()> drawWorldModels;
         Buffer outlineVertices;
         Buffer outlineIndices;
 
@@ -94,7 +101,7 @@ namespace gfx {
 
         virtual void drawUI(const Buffer& positions, const Buffer& uvs, int vertexCount, const Texture& texture) = 0;
         virtual void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness, const Buffer& indices,
-                               int indexCount, const ModelUniforms& model, const Texture& texture) = 0;
+                               int indexCount, const ModelUniforms& model, const Texture& texture, const ItemDrawOptions& options) = 0;
         virtual void drawText(const std::vector<glm::vec4>& vertices, const glm::vec4& color, const Texture& atlas) = 0;
 
         // A frame starts with beginFrame(), which waits until one may be recorded. Then renderFrame()

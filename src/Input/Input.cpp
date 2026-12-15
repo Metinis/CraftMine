@@ -77,7 +77,9 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
         if(action == GLFW_PRESS && isCursorLocked)
         {
             // Players in front of the targeted block are hit first.
-            if (!game.attackPlayer()) world.BreakBlocks(camera.position, camera.Front);
+            // The pistol shoots instead. Survival breaks blocks by holding the button (Game::mine).
+            if (game.shoot()) return;
+            if (!game.hitHerobrine() && !game.attackPlayer() && !player.survival()) world.BreakBlocks(camera.position, camera.Front);
             scene.heldItem->swing();
         }
         else{
@@ -134,7 +136,12 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
     if(button == GLFW_MOUSE_BUTTON_RIGHT && !scene.inventoryOpen){
         if(action == GLFW_PRESS && isCursorLocked)
         {
-            if (world.PlaceBlocks(camera.position, camera.Front)) scene.heldItem->swing();
+            // Survival places from the stack in the selected slot.
+            if (player.survival() && player.selectedCount() <= 0) return;
+            if (world.PlaceBlocks(camera.position, camera.Front)) {
+                scene.heldItem->swing();
+                if (player.survival()) player.useSelectedItem();
+            }
         }
     }
 }
@@ -216,6 +223,11 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
     {
         scene.cycleRenderMode();
     }
+    if (key == GLFW_KEY_R && action == GLFW_PRESS && scene.heldItem->holdingPistol()) scene.heldItem->pistol().reload();
+    if (key == GLFW_KEY_F8 && action == GLFW_PRESS) // testing: Herobrine appears now
+    {
+        chat->addMessage("", game.summonHerobrine());
+    }
     if (key == GLFW_KEY_F11 && action == GLFW_PRESS)
     {
         gfx::toggleFullscreen(window);
@@ -283,7 +295,10 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
         }
 
     }
-    if(glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS || (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS && scene.inventoryOpen)){
+    if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS && player.survival() && !scene.inventoryOpen) {
+        if (action == GLFW_PRESS) chat->addMessage("", "No creative inventory in survival");
+    }
+    else if(glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS || (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS && scene.inventoryOpen)){
         scene.inventoryOpen = !scene.inventoryOpen;
         if(scene.inventoryOpen){
             // Save the current cursor position

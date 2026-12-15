@@ -3,6 +3,8 @@
 //
 
 #include "Inventory.h"
+#include "Items/Items.h"
+#include "Items/ItemIcons.h"
 #include "WorldGen/ChunkMeshGeneration.h"
 
 Inventory::Inventory(Toolbar& _toolbar) : toolbar(_toolbar){
@@ -65,6 +67,7 @@ void Inventory::addItemDataToBuffers(int i, int j){
     glm::mat4 rotationY = glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f,1.0f, 0.0f));
 
 
+    if (i == 8 && j == 8) inventorySlots[i][j-1] = Items::PISTOL; // the free last slot; drawn as an icon
     if((i * 8 + j) < BlockIDMap.size()){
 
         inventorySlots[i][j-1] = i * 8 + j;
@@ -153,6 +156,7 @@ void Inventory::loadItemsRenderingToolbar() {
         std::vector<glm::vec2> uvCoords;
         std::vector<float> brightness;
 
+        if (Items::isItem(toolbar.getID(i))) continue; // an icon, see renderItems
         if (BlockIDMap[toolbar.getID(i)] != 0 && !Block::hasCustomMesh(toolbar.getID(i))) {
 
             toolbar.getID(i);
@@ -235,6 +239,16 @@ void Inventory::loadCustomData(const int i, std::vector<glm::vec3> &verts, std::
 void Inventory::renderItems(const Texture& terrainTexture) const{
     gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
                    glm::mat4(1.0f), terrainTexture);
+    // Items as flat icons: in the grid, and in the toolbar row under it.
+    constexpr float firstSlotX = -0.3064f, slotX = 0.07655f, firstSlotY = 0.55827f, slotY = 0.13f;
+    std::vector<std::pair<glm::vec2, unsigned char>> icons;
+    for (int i = 0; i < 9; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            if (Items::isItem(inventorySlots[i][j])) icons.push_back({{firstSlotX + slotX * static_cast<float>(j), firstSlotY - slotY * static_cast<float>(i)}, inventorySlots[i][j]});
+        }
+        if (Items::isItem(toolbar.getID(i))) icons.push_back({{firstSlotX + slotX * static_cast<float>(i), -0.645f}, toolbar.getID(i)});
+    }
+    ItemIcons::draw(icons, slotX * 0.5f * static_cast<float>(gfx::drawableWidth()) * 0.8f);
 }
 
 unsigned char Inventory::getItemAtSlot(const int x, const int y) const {

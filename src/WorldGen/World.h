@@ -101,7 +101,8 @@ public:
     bool PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
 
     // Returns true if a block was broken.
-    bool BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
+    // Returns the id of the broken block, 0 if there was none.
+    unsigned char BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
 
     // Sends a local edit to the server / applies one made by another player.
     void sendBlockChange(const Chunk& chunk, glm::ivec3 localPos, uint8_t blockID) const;

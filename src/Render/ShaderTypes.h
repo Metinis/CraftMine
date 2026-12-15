@@ -207,11 +207,28 @@ struct LightGrid {
 
 // Another player: a skinned model of 12 boxes (PLAYER_VERTEX_COUNT generated vertices per instance).
 #define PLAYER_VERTEX_COUNT 432
+#define PLAYER_SKIN_STEVE 0
+#define PLAYER_SKIN_HEROBRINE 1
+// Skin texels with an alpha just below 1 glow (Herobrine's eyes).
+#define PLAYER_GLOW_ALPHA 0.999f
 struct PlayerInstance {
     cm_float4 feet;  // xyz = world position of the feet, w = body yaw in radians
     cm_float4 pose;  // x = walk phase, y = walk amount 0..1, z = head pitch in radians, w = arm swing 0..1 (1 = idle)
     cm_float4 tint;  // rgb multiplies the skin (red when hurt), w = 1 if dead (lies on its side)
-    cm_float4 head;  // x = head yaw relative to the body in radians, y = sneaking 0..1
+    cm_float4 head;  // x = head yaw relative to the body in radians, y = sneaking 0..1, z = skin layer (PLAYER_SKIN_*),
+                     //     w = 1 while holding the pistol (the right arm aims)
+};
+
+// A block being broken: a cube over it with a crack texture of the terrain atlas (36 generated vertices).
+#define CRACK_FIRST_TILE 240 // the 10 stages are the bottom row of the atlas
+struct CrackUniforms {
+    cm_float4 block; // xyz = center of the block, w = atlas tile
+};
+
+// A bullet hole: a small dark mark on a block face (6 generated vertices per instance).
+struct BulletHoleInstance {
+    cm_float4 position; // xyz = on the face, w = opacity
+    cm_float4 normal;   // xyz = of the face, w = turn of the mark in radians
 };
 
 struct ModelUniforms {

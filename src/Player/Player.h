@@ -6,6 +6,8 @@
 #include "WorldGen/World.h"
 #include "Inventory.h"
 
+enum class GameMode { Survival, Creative };
+
 class Player {
 private:
     const float GRAVITY = 9.8f;
@@ -62,7 +64,28 @@ public:
     void setBlockID(int blockID);
     int getBlockID() const;
 
-    void updateFlying();
+    void updateFlying(); // toggles; survival can only land
+
+    // Survival: no flying, and a hotbar of limited stacks. Switching to it while flying lands.
+    GameMode gameMode = GameMode::Creative;
+    void setGameMode(GameMode mode);
+    bool survival() const { return gameMode == GameMode::Survival; }
+
+    // Survival hotbar: the toolbar shows these ids while in survival.
+    struct ItemStack {
+        unsigned char id = 0;
+        int count = 0;
+    };
+    static constexpr int MAX_STACK = 64;
+    ItemStack survivalSlots[9];
+    unsigned char creativeHotbar[9] = {0}; // kept while the toolbar shows the survival one
+    bool addItem(unsigned char id);        // false: no room
+    bool useSelectedItem();                // takes one from the selected slot; false if it is empty
+    int selectedCount() const;
+    void refreshHotbar();                  // after the survival slots changed
+    // Game mode and survival hotbar, in their own file.
+    void saveSurvival() const;
+    void loadSurvival();
 
     bool isFlying{};
 

@@ -1,4 +1,5 @@
 #include "HeldItem.h"
+#include "Items/Items.h"
 
 #include <algorithm>
 #include <cmath>
@@ -65,7 +66,7 @@ void HeldItem::buildArm()
 void HeldItem::buildItem()
 {
     item = Model();
-    if (shownID == 0) return;
+    if (shownID == 0 || Items::isItem(shownID)) return; // items have their own view model (Pistol)
     const BlockType type = BlockIDMap[shownID];
     std::vector<glm::vec3> positions;
     std::vector<glm::vec2> uvs;
@@ -107,6 +108,7 @@ void HeldItem::update(const float deltaTime, const unsigned char blockID, const 
     if (blockID != shownID) {
         raised = approach(raised, 0.0f, step);
         if (raised <= 0.0f) {
+            if (shownID == Items::PISTOL) gun.cancel();
             shownID = blockID;
             buildItem();
         }
@@ -119,6 +121,11 @@ void HeldItem::update(const float deltaTime, const unsigned char blockID, const 
     walkPhase = std::fmod(walkPhase + walkSpeed * deltaTime * 1.8f, glm::two_pi<float>());
     walkAmount = approach(walkAmount, std::min(walkSpeed / 4.0f, 1.0f), deltaTime * 6.0f);
     light = glm::mix(light, surroundings, std::min(deltaTime * 6.0f, 1.0f));
+    if (shownID == Items::PISTOL) gun.update(deltaTime, walkAmount);
+}
+
+bool HeldItem::holdingPistol() const {
+    return shownID == Items::PISTOL && gun.loaded();
 }
 
 void HeldItem::render(const float fovYDegrees, const float aspect, const Texture& terrainTexture) const
@@ -128,6 +135,11 @@ void HeldItem::render(const float fovYDegrees, const float aspect, const Texture
     const float root = std::sqrt(p);
     const float out = std::sin(p * pi);      // smooth there and back
     const float quick = std::sin(root * pi); // reaches the target early
+
+    if (shownID == Items::PISTOL) {
+        gun.render(fovYDegrees, aspect, light, 1.0f - raised);
+        return;
+    }
 
     // gfx::drawItems expects GL style clip space.
     const glm::mat4 projection = glm::perspectiveRH_NO(glm::radians(fovYDegrees), aspect, 0.05f, 10.0f);

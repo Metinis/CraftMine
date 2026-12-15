@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -20,6 +21,9 @@
 #include "Graphics/TextRenderer.h"
 #include "Player/Chat.h"
 #include "Player/RemotePlayer.h"
+#include "Entities/Herobrine.h"
+#include "Player/Survival.h"
+#include "Items/BulletHoles.h"
 #include "WorldGen/DayCycle.h"
 #include <unordered_map>
 
@@ -31,6 +35,7 @@ private:
     int lastTime = 0;
 
     glm::ivec3 lastOutlinePos{};
+    uint32_t outlineIndexCount = 0;
     bool hasOutline = false;
     gfx::Buffer outlineVertices;
     gfx::Buffer outlineIndices;
@@ -84,6 +89,19 @@ private:
     void renderGUI() const;
     void renderHud() const;
     void renderNameTags() const;
+    void renderHurtFlash() const;
+    void renderSurvivalHud() const;
+    void renderWorldGuns() const; // pistols in other players' hands
+    // Icons of icons.png (9x9 pixels each, see SceneRenderer.cpp) at clip space rectangles (x0, y0, x1, y1).
+    void drawIcons(const std::vector<std::pair<glm::vec4, int>>& icons) const;
+    Texture* iconsTexture{};
+
+    // Hit indicator: red screen edges, tilted view, flashing health.
+    double hurtStart = -100.0;
+    int hurtSide = 0; // -1 = hit from the left, 1 = from the right, 0 = unknown, front or back
+    std::unique_ptr<Texture> vignetteTexture;
+    static constexpr double HURT_TILT_SECONDS = 0.4;
+    static constexpr double HURT_FLASH_SECONDS = 0.6;
     void renderHeldItem(const World& world, float deltaTime);
 
 public:
@@ -112,6 +130,9 @@ public:
 
     // Multiplayer (owned by Game)
     const std::unordered_map<uint32_t, RemotePlayer>* remotePlayers = nullptr;
+    const Herobrine* herobrine = nullptr;
+    const Survival* survival = nullptr;
+    const BulletHoles* bulletHoles = nullptr;
     Chat* chat = nullptr;
     bool multiplayer = false;
     Menu* menu = nullptr;
@@ -127,6 +148,9 @@ public:
     SceneRenderer(Camera& _camera, Player& _player);
     ~SceneRenderer();
 
+    // The local player was hit. `side`: -1 = from the left, 1 = from the right, 0 = unknown.
+    void onLocalHurt(int side);
+
     // After the sun moved in one step: don't blend the old light into the new.
     void resetLightHistory();
 
@@ -137,6 +161,8 @@ public:
     void updateShaders();
 
     float getFogEnd() const { return fogEnd; }
+    // Where the fog starts to hide things (or the end, with a short view distance).
+    float clearDistance() const { return std::max(fogStart, fogEnd * 0.6f); }
 
     // Renders and presents one frame (world, effects, UI).
     void renderFrame(const World& world);

@@ -16,6 +16,11 @@
 namespace {
     constexpr float MAX_HEALTH = 20.0f;
     constexpr float ATTACK_DAMAGE = 4.0f;
+    constexpr double REGENERATION_DELAY = 5.0;   // seconds without damage
+    constexpr double SHOT_INTERVAL = 0.15;       // a little under the pistol's, for timing differences
+    constexpr float SHOT_DAMAGE = 5.0f;
+    constexpr float SHOT_RANGE = 85.0f;
+    constexpr double REGENERATION_SECONDS = 4.0; // per point
     constexpr float ATTACK_RANGE = 5.0f;
     constexpr double ATTACK_COOLDOWN = 0.5;
     constexpr double RESPAWN_DELAY = 3.0;
@@ -138,10 +143,18 @@ void HostServer::update() {
         if (id != 0) std::cout << "[Host] " << player.name << " left" << std::endl;
         players.erase(players.begin() + static_cast<std::ptrdiff_t>(i));
         if (id != 0) broadcast(PacketType::S2C_PLAYER_LEAVE, PacketSerializer::serializeId(id));
+        if (id != 0 && id == herobrine.ownerId) endHerobrine();
     }
 
     for (const auto& player : players) {
         if (player->dead && now >= player->respawnTime) respawn(*player);
+        // Health comes back slowly when nothing hurt for a while.
+        if (player->id != 0 && !player->dead && player->health < MAX_HEALTH && now - player->lastDamage > REGENERATION_DELAY &&
+            now >= player->nextRegeneration) {
+            player->nextRegeneration = now + REGENERATION_SECONDS;
+            player->health = std::min(player->health + 1.0f, MAX_HEALTH);
+            broadcast(PacketType::S2C_HEALTH_UPDATE, PacketSerializer::serializeId(player->id, {player->health}));
+        }
     }
 }
 
@@ -173,6 +186,7 @@ void HostServer::handlePacket(Player& player, const Packet& packet) {
             player.position = {p.x, p.y, p.z};
             player.yaw = p.yaw;
             player.pitch = p.pitch;
+            player.creative = (p.flags & PlayerFlags::CREATIVE) != 0;
             std::vector<uint8_t> position = PacketSerializer::serializeId(player.id, {p.x, p.y, p.z, p.yaw, p.pitch});
             position.push_back(p.flags);
             broadcast(PacketType::S2C_PLAYER_POSITION, position, &player);
@@ -204,6 +218,49 @@ void HostServer::handlePacket(Player& player, const Packet& packet) {
         case PacketType::C2S_ATTACK: {
             AttackPayload attack;
             if (PacketSerializer::deserializeAttack(packet.payload, attack)) handleAttack(player, attack.targetId);
+            break;
+        }
+        case PacketType::C2S_SHOOT: {
+            ShotPayload shot;
+            if (!PacketSerializer::deserializeShot(packet.payload, shot, false) || player.dead) break;
+            const double now = glfwGetTime();
+            if (now - player.lastShot < SHOT_INTERVAL) break;
+            player.lastShot = now;
+            Player* target = shot.target != 0 ? findPlayer(shot.target) : nullptr;
+            if (target != nullptr && target != &player && !target->dead && glm::distance(player.position, target->position) <= SHOT_RANGE) {
+                damage(*target, SHOT_DAMAGE, player.id, 5 /* DamageCause::Shot */);
+            } else {
+                shot.target = 0;
+            }
+            shot.shooter = player.id;
+            broadcast(PacketType::S2C_SHOT, PacketSerializer::serializeShot(shot, true), &player);
+            break;
+        }
+        case PacketType::C2S_GIVE: {
+            GivePayload give;
+            if (!PacketSerializer::deserializeGive(packet.payload, give) || give.count == 0) break;
+            Player* target = findPlayer(give.player);
+            if (target == nullptr || target->id == 0) break;
+            give.player = player.id; // to the receiver: who gave it
+            send(*target, PacketType::S2C_GIVE, PacketSerializer::serializeGive(give));
+            break;
+        }
+        case PacketType::C2S_DAMAGE: {
+            DamagePayload hurt;
+            if (PacketSerializer::deserializeDamage(packet.payload, hurt) && hurt.cause != 0) damage(player, hurt.amount, 0, hurt.cause);
+            break;
+        }
+        case PacketType::C2S_HEROBRINE:
+            handleHerobrine(player, packet.payload);
+            break;
+        case PacketType::C2S_HEROBRINE_HIT:
+            if (herobrine.ownerId != 0) endHerobrine();
+            break;
+        case PacketType::C2S_HEROBRINE_SUMMON: {
+            AttackPayload target; // just an id
+            if (player.connection || !PacketSerializer::deserializeAttack(packet.payload, target)) break; // only the host decides
+            Player* chosen = findPlayer(target.targetId);
+            if (chosen != nullptr && !chosen->dead) send(*chosen, PacketType::S2C_HEROBRINE_SUMMON, {});
             break;
         }
         case PacketType::C2S_SWING:
@@ -251,6 +308,25 @@ void HostServer::handleHello(Player& player, const std::string& name) {
         send(player, PacketType::S2C_HEALTH_UPDATE, PacketSerializer::serializeId(other->id, {other->health}));
     }
     broadcast(PacketType::S2C_PLAYER_JOIN, joinPacket(player.id, name, player.position, player.yaw, player.pitch), &player);
+    if (herobrine.ownerId != 0) send(player, PacketType::S2C_HEROBRINE, PacketSerializer::serializeHerobrine(herobrine, true));
+}
+
+// The last summoned Herobrine is the one: a new owner replaces the old, who hears of it and lets theirs go.
+void HostServer::handleHerobrine(Player& player, const std::vector<uint8_t>& payload) {
+    HerobrinePayload state;
+    if (!PacketSerializer::deserializeHerobrine(payload, state, false)) return;
+    state.ownerId = player.id;
+    if (!state.present && herobrine.ownerId != player.id) return; // already replaced
+    herobrine = state;
+    if (!state.present) herobrine.ownerId = 0;
+    broadcast(PacketType::S2C_HEROBRINE, PacketSerializer::serializeHerobrine(state, true), &player);
+}
+
+void HostServer::endHerobrine() {
+    HerobrinePayload gone = herobrine;
+    gone.present = false;
+    herobrine = HerobrinePayload();
+    broadcast(PacketType::S2C_HEROBRINE, PacketSerializer::serializeHerobrine(gone, true));
 }
 
 void HostServer::handleAttack(Player& attacker, const uint32_t targetId) {
@@ -260,12 +336,19 @@ void HostServer::handleAttack(Player& attacker, const uint32_t targetId) {
     if (now - attacker.lastAttack < ATTACK_COOLDOWN) return;
     if (glm::distance(attacker.position, target->position) > ATTACK_RANGE) return;
     attacker.lastAttack = now;
-    target->health = std::max(target->health - ATTACK_DAMAGE, 0.0f);
-    broadcast(PacketType::S2C_HEALTH_UPDATE, PacketSerializer::serializeId(target->id, {target->health}));
-    if (target->health > 0.0f) return;
-    target->dead = true;
-    target->respawnTime = now + RESPAWN_DELAY;
-    broadcast(PacketType::S2C_PLAYER_DIED, PacketSerializer::serializePlayerDied(target->id, attacker.id));
+    damage(*target, ATTACK_DAMAGE, attacker.id, 0);
+}
+
+void HostServer::damage(Player& player, const float amount, const uint32_t attacker, const uint8_t cause) {
+    if (player.dead || player.creative || player.id == 0) return;
+    const double now = glfwGetTime();
+    player.lastDamage = now;
+    player.health = std::max(player.health - amount, 0.0f);
+    broadcast(PacketType::S2C_HEALTH_UPDATE, PacketSerializer::serializeId(player.id, {player.health}));
+    if (player.health > 0.0f) return;
+    player.dead = true;
+    player.respawnTime = now + RESPAWN_DELAY;
+    broadcast(PacketType::S2C_PLAYER_DIED, PacketSerializer::serializePlayerDied(player.id, attacker, cause));
 }
 
 void HostServer::respawn(Player& player) {

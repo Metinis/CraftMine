@@ -160,10 +160,11 @@ namespace gfx::vulkan {
         }
 
         void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness, const Buffer& indices,
-                       const int indexCount, const ModelUniforms& model, const Texture& texture) override {
+                       const int indexCount, const ModelUniforms& model, const Texture& texture, const ItemDrawOptions& options) override {
             if (!c.inPass) return;
             PipelineDesc d = uiPipeline("item.vert", "item.frag", VertexLayout::Item);
-            d.cull = true;
+            d.cull = options.cull;
+            if (options.depth && c.passDepth != VK_FORMAT_UNDEFINED) d.depth = Depth::LessEqualWrite;
             ItemConstants constants;
             constants.model = model;
             constants.layer = static_cast<uint32_t>(texture.layer());
@@ -177,7 +178,7 @@ namespace gfx::vulkan {
             if (!c.inPass) return;
             const Slice s = c.allocate(vertices.size() * sizeof(glm::vec4));
             std::memcpy(s.data, vertices.data(), s.size);
-            c.bind(uiPipeline("ui.vert", "text.frag", VertexLayout::Text), {Binding::sampled(native(atlas), c.samplers().linearClamp)}, &color, sizeof(color));
+            c.bind(uiPipeline("ui.vert", "text.frag", VertexLayout::Text), {Binding::sampled(native(atlas), c.samplers().nearestClamp)}, &color, sizeof(color));
             vkCmdBindVertexBuffers(c.commands(), 0, 1, &s.buffer, &s.offset);
             vkCmdDraw(c.commands(), static_cast<uint32_t>(vertices.size()), 1, 0, 0);
         }
@@ -550,8 +551,9 @@ namespace gfx::vulkan {
         end(PassComposite);
 
         // Before the water, which writes depth and would hide outlines below the surface.
+        const bool decals = input.hasOutline || input.hasCrack || !input.bulletHoles.empty();
+        if (decals) c.beginPass({{&scene, false}}, &depth, false);
         if (input.hasOutline) {
-            c.beginPass({{&scene, false}}, &depth, false);
             PipelineDesc outline;
             outline.vertex = "outline.vert";
             outline.fragment = "outline.frag";
@@ -564,7 +566,38 @@ namespace gfx::vulkan {
             c.bind(outline, {Binding::uniform(frame)});
             bindVertices({&input.outlineVertices});
             vkCmdBindIndexBuffer(c.commands(), native(input.outlineIndices).buffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(c.commands(), 48, 1, 0, 0, 0);
+            vkCmdDrawIndexed(c.commands(), input.outlineIndexCount, 1, 0, 0, 0);
+        }
+        if (input.hasCrack) { // the block being broken: a crack tile of the atlas over it
+            PipelineDesc crack;
+            crack.vertex = "crack.vert";
+            crack.fragment = "crack.frag";
+            crack.layout = VertexLayout::None;
+            crack.colorFormats[0] = kSceneFormat;
+            crack.depthFormat = kDepthFormat;
+            crack.depth = Depth::LessEqualRead;
+            crack.blend = true;
+            crack.cull = false;
+            struct { CrackUniforms crack; uint32_t layer; } constants{input.crack, static_cast<uint32_t>(input.terrain->layer())};
+            c.bind(crack, {Binding::uniform(frame), Binding::sampled(atlas, samplers.nearestRepeat)}, &constants, sizeof(constants));
+            vkCmdDraw(c.commands(), 36, 1, 0, 0);
+        }
+        if (!input.bulletHoles.empty()) {
+            PipelineDesc holes;
+            holes.vertex = "bullet_hole.vert";
+            holes.fragment = "bullet_hole.frag";
+            holes.layout = VertexLayout::None;
+            holes.colorFormats[0] = kSceneFormat;
+            holes.depthFormat = kDepthFormat;
+            holes.depth = Depth::LessEqualRead;
+            holes.blend = true;
+            holes.cull = false;
+            const Slice instances = c.allocate(input.bulletHoles.size() * sizeof(BulletHoleInstance));
+            std::memcpy(instances.data, input.bulletHoles.data(), instances.size);
+            c.bind(holes, {Binding::uniform(frame), Binding::storage(instances)});
+            vkCmdDraw(c.commands(), 6, static_cast<uint32_t>(input.bulletHoles.size()), 0, 0);
+        }
+        if (decals) {
             c.endPass();
             c.sync(kRaster, kRaster);
         }
@@ -648,6 +681,7 @@ namespace gfx::vulkan {
             c.bind(water, waterBindings);
             input.drawChunks(ChunkLayer::Water);
         }
+        if (input.drawWorldModels) input.drawWorldModels();
         input.drawHeldItem();
         input.drawBackgroundUI();
         c.endPass();

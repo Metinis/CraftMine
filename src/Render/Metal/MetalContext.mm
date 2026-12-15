@@ -241,7 +241,7 @@ namespace gfx {
         }
 
         void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness, const Buffer& indices,
-                           const int indexCount, const ModelUniforms& m, const Texture& texture) override {
+                           const int indexCount, const ModelUniforms& m, const Texture& texture, const ItemDrawOptions& options) override {
             Context& c = gContext;
             if (c.encoder == nil) return;
             PipelineDesc d;
@@ -251,10 +251,10 @@ namespace gfx {
             d.depthFormat = c.encoderDepthFormat;
             d.blend = Blend::Alpha;
             [c.encoder setRenderPipelineState:renderPipeline(d)];
-            [c.encoder setDepthStencilState:c.depthDisabled];
+            [c.encoder setDepthStencilState:options.depth && c.encoderDepthFormat != MTLPixelFormatInvalid ? c.depthLessEqualWrite : c.depthDisabled];
             // Same as the GL renderer: counter-clockwise faces are culled.
             [c.encoder setFrontFacingWinding:MTLWindingCounterClockwise];
-            [c.encoder setCullMode:MTLCullModeFront];
+            [c.encoder setCullMode:options.cull ? MTLCullModeFront : MTLCullModeNone];
 
             const uint32_t layer = static_cast<uint32_t>(texture.layer());
             [c.encoder setVertexBuffer:native(positions) offset:0 atIndex:BI_VERTICES];

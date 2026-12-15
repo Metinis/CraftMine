@@ -37,6 +37,7 @@ private:
 // Declare variables to store the previous cursor position
     double previousCursorX = 0.0, previousCursorY = 0.0;
 public:
+    bool cursorLocked() const { return isCursorLocked; }
 
     Input(Camera &_camera, World &_world, SceneRenderer &_scene, Player &_player, Game &_game);
 

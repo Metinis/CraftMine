@@ -3,13 +3,15 @@
 //
 
 #include "CursorBlock.h"
+#include "Items/Items.h"
+#include "Items/ItemIcons.h"
 #include "WorldGen/ChunkMeshGeneration.h"
 
 void CursorBlock::loadBlockRendering(unsigned char blockID) {
     deleteBuffers();
     deleteBufferData();
     currentBlock = blockID;
-    if (currentBlock != 0) {
+    if (currentBlock != 0 && !Items::isItem(currentBlock)) { // items are drawn as icons
         auto blockCenter = glm::vec3(0, 0, 0);
 
         glm::mat4 scale = glm::scale(glm::mat4(1.0f), glm::vec3(0.04f, 0.065f, 0.04f));
@@ -91,6 +93,7 @@ void CursorBlock::renderBlockOnCursor(const Texture& terrainTexture) const{
 
     gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
                    model, terrainTexture);
+    if (Items::isItem(currentBlock)) ItemIcons::draw({{{xNDC, yNDC}, currentBlock}}, 0.07655f * 0.5f * static_cast<float>(gfx::drawableWidth()) * 0.8f);
 }
 
 void CursorBlock::deleteBuffers() {

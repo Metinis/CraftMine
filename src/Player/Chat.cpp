@@ -101,11 +101,7 @@ void Chat::render(TextRenderer& textRenderer, int screenWidth, int screenHeight,
         bool showCursor = fmod(currentTime, 1.0) < 0.5;
         std::string inputLine = "> " + inputBuffer + (showCursor ? "_" : "");
 
-        // Drop shadow
-        textRenderer.renderText(inputLine, padding + 1, inputY + 1,
-                                glm::vec3(0.0f), 1.0f);
-        textRenderer.renderText(inputLine, padding, inputY,
-                                glm::vec3(1.0f), 1.0f);
+        textRenderer.renderTextShadowed(inputLine, padding, inputY, glm::vec3(1.0f), 1.0f);
         inputY -= lineHeight;
     }
 
@@ -127,10 +123,7 @@ void Chat::render(TextRenderer& textRenderer, int screenWidth, int screenHeight,
         std::string line = msg.sender.empty() ? msg.text : "<" + msg.sender + "> " + msg.text; // no sender: game message
         float y = inputY - static_cast<float>(count) * lineHeight;
 
-        // Drop shadow
-        textRenderer.renderText(line, padding + 1, y + 1,
-                                glm::vec3(0.0f), alpha);
-        textRenderer.renderText(line, padding, y,
-                                glm::vec3(1.0f), alpha);
+        // Game messages in yellow, like join and leave notices.
+        textRenderer.renderTextShadowed(line, padding, y, msg.sender.empty() ? glm::vec3(1.0f, 1.0f, 0.33f) : glm::vec3(1.0f), alpha);
     }
 }

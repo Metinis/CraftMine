@@ -23,6 +23,8 @@ struct RemotePlayer {
     float swing = 1.0f;      // arm swing of placing, breaking or hitting: 0..1, 1 = idle
     float hurtTimer = 0.0f;  // > 0: drawn red
     bool sneaking = false;
+    bool holdingPistol = false;
+    float shotTime = 10.0f;   // seconds since their last shot (muzzle flash)
     float sneakAmount = 0.0f; // 0..1, follows `sneaking` quickly
 
     static constexpr float UPDATE_INTERVAL = 0.05f; // seconds between position packets
@@ -59,6 +61,7 @@ struct RemotePlayer {
 
         swing = std::min(swing + deltaTime / SWING_SECONDS, 1.0f);
         hurtTimer = std::max(hurtTimer - deltaTime, 0.0f);
+        shotTime += deltaTime;
         const float sneakStep = deltaTime / UPDATE_INTERVAL; // as fast as the position moves down
         sneakAmount = sneaking ? std::min(sneakAmount + sneakStep, 1.0f) : std::max(sneakAmount - sneakStep, 0.0f);
     }

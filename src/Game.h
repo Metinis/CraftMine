@@ -22,6 +22,10 @@
 #include "Menu/Menu.h"
 #include "Player/RemotePlayer.h"
 #include "Player/Chat.h"
+#include "Entities/Herobrine.h"
+#include "Player/Survival.h"
+#include "Items/BulletHoles.h"
+#include <random>
 #include "WorldGen/DayCycle.h"
 #include <memory>
 #include <optional>
@@ -87,6 +91,19 @@ public:
 
     // Attacks the player under the crosshair. Returns false if there is none, or a block is in front.
     bool attackPlayer();
+
+    // Herobrine appears near this player now (F8 and /herobrine, for testing). Returns what happened.
+    std::string summonHerobrine();
+    // Left click: he vanishes if he is under the crosshair within reach.
+    bool hitHerobrine(float reach = 5.0f);
+    Herobrine herobrine;
+    Survival survival;
+    BulletHoles bulletHoles;
+
+    // Left click with the pistol: a shot along the view. False if no pistol is held.
+    bool shoot();
+    // Puts `count` of an item into this player's hotbar. Returns how many fitted.
+    int receiveItem(unsigned char id, int count);
 private:
     GLFWwindow* window;
 
@@ -110,6 +127,22 @@ private:
     float chunkRetryTimer = 0.0f;
     float attackCooldownTimer = 0.0f;
     uint32_t sentSwings = 0; // HeldItem::swingCount() last told to the others
+    float herobrinePlayTime = 0.0f;
+    float herobrineRollTimer = 0.0f;
+    float herobrineSendTimer = 0.0f;
+    void updateHerobrine();
+    void updateSurvival();
+    // Singleplayer has no server: health, death and respawning happen here.
+    void damageLocally(const DamageEvent& damage);
+    void updateLocalHealth();
+    double localRespawnTime = 0.0;
+    double localLastDamage = -1e9;
+    double localNextRegeneration = 0.0;
+    void mine(float deltaTime);   // survival: holding the button on a block
+    float mineSwingTimer = 0.0f;
+    double lastSurroundingsDamage = -100.0; // sent; the next health drop isn't from a player
+    std::mt19937 random{std::random_device{}()};
+    void sendHerobrine();
     Connection* multiplayerLink() const; // null in singleplayer
     void connect(std::unique_ptr<Connection> newConnection);
     void updateConnecting();
@@ -126,6 +159,7 @@ private:
     void teleport(const glm::vec3& position);
     void updateDayCycle();
     std::string playerName(uint32_t id) const;
+    int hitSide() const;
 
     glm::ivec2 lastChunkPos{};
     glm::ivec2 newChunkPos{};

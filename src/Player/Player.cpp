@@ -1,4 +1,11 @@
 #include "Player.h"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+
+#include "Items/Items.h"
+#include "WorldGen/BlockData.h"
 Player::Player(){
 
     movementSpeed = 5.0f;
@@ -255,7 +262,98 @@ void Player::ProcessKeyboardMovement(const cameraMovement dir, const float delta
 
     }
 }
+void Player::setGameMode(const GameMode mode) {
+    if (mode != gameMode) {
+        if (mode == GameMode::Survival) {
+            std::memcpy(creativeHotbar, toolbar->toolbarItems, sizeof(creativeHotbar));
+        } else {
+            std::memcpy(toolbar->toolbarItems, creativeHotbar, sizeof(creativeHotbar));
+        }
+    }
+    gameMode = mode;
+    if (mode == GameMode::Survival && isFlying) updateFlying();
+    refreshHotbar();
+    saveSurvival();
+}
+
+void Player::refreshHotbar() {
+    if (gameMode == GameMode::Survival) {
+        for (int i = 0; i < 9; ++i) {
+            if (survivalSlots[i].count <= 0) survivalSlots[i] = ItemStack();
+            toolbar->toolbarItems[i] = survivalSlots[i].id;
+        }
+    }
+    toolbar->loadItemsRendering();
+    if (inventory != nullptr) inventory->loadItemsRendering();
+    setBlockID(toolbar->getID(toolbar->slot));
+}
+
+bool Player::addItem(const unsigned char id) {
+    if (id == 0) return true;
+    ItemStack* target = nullptr;
+    for (ItemStack& stack : survivalSlots) {
+        if (stack.id == id && stack.count < Items::maxStack(id)) {
+            target = &stack;
+            break;
+        }
+    }
+    for (int i = 0; i < 9 && target == nullptr; ++i) {
+        if (survivalSlots[i].count == 0) target = &survivalSlots[i];
+    }
+    if (target == nullptr) return false;
+    const bool newStack = target->count == 0;
+    target->id = id;
+    ++target->count;
+    if (newStack) refreshHotbar(); // a new item to draw
+    saveSurvival();
+    return true;
+}
+
+bool Player::useSelectedItem() {
+    ItemStack& stack = survivalSlots[toolbar->slot];
+    if (stack.count <= 0) return false;
+    if (--stack.count == 0) refreshHotbar();
+    saveSurvival();
+    return true;
+}
+
+int Player::selectedCount() const {
+    return survivalSlots[toolbar->slot].count;
+}
+
+void Player::saveSurvival() const {
+    if (world == nullptr || !world->savingEnabled) return;
+    std::ofstream file("../save/survival.bin", std::ios::binary | std::ios::trunc);
+    if (!file) return;
+    const unsigned char mode = gameMode == GameMode::Survival ? 1 : 0;
+    file.write(reinterpret_cast<const char*>(&mode), 1);
+    for (const ItemStack& stack : survivalSlots) {
+        const unsigned char data[2] = {stack.id, static_cast<unsigned char>(std::clamp(stack.count, 0, MAX_STACK))};
+        file.write(reinterpret_cast<const char*>(data), 2);
+    }
+}
+
+// Called with the toolbar holding the creative hotbar (just loaded from the save).
+void Player::loadSurvival() {
+    gameMode = GameMode::Creative;
+    std::ifstream file("../save/survival.bin", std::ios::binary);
+    unsigned char data[1 + 9 * 2] = {0};
+    if (file && file.read(reinterpret_cast<char*>(data), sizeof(data))) {
+        for (int i = 0; i < 9; ++i) {
+            const unsigned char id = data[1 + i * 2], count = data[2 + i * 2];
+            survivalSlots[i] = count > 0 && count <= Items::maxStack(id) && Items::isKnown(id) ? ItemStack{id, count} : ItemStack();
+        }
+        if (data[0] == 1) {
+            std::memcpy(creativeHotbar, toolbar->toolbarItems, sizeof(creativeHotbar));
+            gameMode = GameMode::Survival;
+        }
+    }
+    if (isFlying && gameMode == GameMode::Survival) updateFlying();
+    refreshHotbar();
+}
+
 void Player::updateFlying(){
+    if (!isFlying && gameMode == GameMode::Survival) return;
 
     if(!isFlying){
         movementSpeed = 15.0f;
@@ -453,7 +551,9 @@ void Player::savePosToFile() const {
 
     // Copy Toolbar Data
 
-    memcpy(serializedData + sizeof(position) + sizeof(camera.Front), &toolbar->toolbarItems, sizeof(toolbar->toolbarItems));
+    // The creative hotbar; the survival one has its own file.
+    memcpy(serializedData + sizeof(position) + sizeof(camera.Front),
+           gameMode == GameMode::Survival ? creativeHotbar : toolbar->toolbarItems, sizeof(toolbar->toolbarItems));
 
     // Write the serialized data to a file
     const std::string filename = "../save/playerData.bin";

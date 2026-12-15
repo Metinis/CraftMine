@@ -3,11 +3,14 @@
 //
 
 #include "Game.h"
+#include "Items/Items.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <sstream>
 #include <vector>
@@ -55,6 +58,9 @@ Game::Game(const LaunchOptions& options) : options(options) {
     chat = new Chat();
     scene = new SceneRenderer(*camera, *player);
     scene->remotePlayers = &remotePlayers;
+    scene->herobrine = &herobrine;
+    scene->survival = &survival;
+    scene->bulletHoles = &bulletHoles;
     scene->chat = chat;
     world = new World(*camera, *scene, *player);
     player->world = world;
@@ -110,7 +116,14 @@ void Game::updatePlayerName() {
 // The player starts where the save says, or high above the middle of the first chunks.
 void Game::resetPlayer() {
     player->position = World::SPAWN;
+    // The toolbar holds the creative hotbar while loading; the survival one comes from its own file.
+    if (player->survival()) {
+        std::memcpy(player->toolbar->toolbarItems, player->creativeHotbar, sizeof(player->creativeHotbar));
+        player->gameMode = GameMode::Creative;
+    }
     player->loadPlayerPosFromFile();
+    player->loadSurvival(); // game mode and survival hotbar
+    survival.reset();
     player->lastPosition = player->position;
     camera->position = player->position;
     // The save only has the direction.
@@ -234,6 +247,9 @@ void Game::endSession() {
     connection.reset();
 
     remotePlayers.clear();
+    herobrine = Herobrine();
+    bulletHoles.clear();
+    herobrinePlayTime = herobrineRollTimer = 0.0f;
     localPlayerId = 0;
     timeFromHost = false;
     player->dead = false;
@@ -328,6 +344,9 @@ void Game::run() {
                 spawnChunkReady = chunk != nullptr && chunk->generatedBlockData;
             }
             updateMultiplayer();
+            updateHerobrine();
+            updateSurvival();
+            updateLocalHealth();
         } else {
             // Behind the menu: the sky, slowly turning.
             camera->ProcessMouseMovement(15.0f * deltaTime, (3.0f - camera->Pitch) * deltaTime * 10.0f);
@@ -434,6 +453,22 @@ void Game::run() {
     glfwTerminate();
 }
 
+namespace {
+    const char* deathText(const DamageCause cause) {
+        switch (cause) {
+            case DamageCause::Fall: return "fell from a high place";
+            case DamageCause::Drowning: return "drowned";
+            case DamageCause::Lava: return "tried to swim in lava";
+            case DamageCause::Void: return "fell out of the world";
+            default: return nullptr;
+        }
+    }
+
+    constexpr double RESPAWN_SECONDS = 3.0;      // as the server
+    constexpr double REGENERATION_DELAY = 5.0;
+    constexpr double REGENERATION_SECONDS = 4.0;
+}
+
 void Game::processNetworkPackets() {
     Connection* link = multiplayerLink();
     if (link == nullptr) return;
@@ -496,6 +531,7 @@ void Game::processNetworkPackets() {
                 if (PacketSerializer::deserializePlayerLeave(pkt.payload, leave)) {
                     std::cout << "[Game] Player left: id=" << leave.playerId << std::endl;
                     if (remotePlayers.count(leave.playerId) != 0) chat->addMessage("", playerName(leave.playerId) + " left the game");
+                    herobrine.clearMirror(leave.playerId);
                     remotePlayers.erase(leave.playerId);
                 }
                 break;
@@ -510,6 +546,7 @@ void Game::processNetworkPackets() {
                         it->second.yaw = pos.yaw;
                         it->second.pitch = pos.pitch;
                         it->second.sneaking = (pos.flags & PlayerFlags::SNEAKING) != 0;
+                        it->second.holdingPistol = (pos.flags & PlayerFlags::PISTOL) != 0;
                         it->second.interpTimer = 0.0f;
                     }
                 }
@@ -533,6 +570,7 @@ void Game::processNetworkPackets() {
                 HealthUpdatePayload hp;
                 if (PacketSerializer::deserializeHealthUpdate(pkt.payload, hp)) {
                     if (hp.playerId == localPlayerId) {
+                        if (hp.health < player->health) scene->onLocalHurt(glfwGetTime() - lastSurroundingsDamage < 1.0 ? 0 : hitSide());
                         player->health = hp.health;
                     } else {
                         auto it = remotePlayers.find(hp.playerId);
@@ -556,8 +594,15 @@ void Game::processNetworkPackets() {
                     }
 
                     // Death messages
-                    if (died.playerId == localPlayerId) {
-                        player->dead = true;
+                    const char* how = deathText(static_cast<DamageCause>(died.cause)); // killed by the surroundings
+                    if (died.playerId == localPlayerId) player->dead = true;
+                    if (static_cast<DamageCause>(died.cause) == DamageCause::Shot && died.killerId != 0) {
+                        if (died.playerId == localPlayerId) chat->addMessage("", "You were shot by " + playerName(died.killerId));
+                        else if (died.killerId == localPlayerId) chat->addMessage("", "You shot " + playerName(died.playerId));
+                        else chat->addMessage("", playerName(died.playerId) + " was shot by " + playerName(died.killerId));
+                    } else if (died.killerId == 0 && how != nullptr) {
+                        chat->addMessage("", (died.playerId == localPlayerId ? std::string("You") : playerName(died.playerId)) + " " + how);
+                    } else if (died.playerId == localPlayerId) {
                         chat->addMessage("", "You were killed by " + playerName(died.killerId));
                     } else if (died.killerId == localPlayerId) {
                         chat->addMessage("", "You killed " + playerName(died.playerId));
@@ -609,6 +654,50 @@ void Game::processNetworkPackets() {
                 }
                 break;
             }
+            case PacketType::S2C_SHOT: {
+                ShotPayload shot;
+                if (PacketSerializer::deserializeShot(pkt.payload, shot, true)) {
+                    auto it = remotePlayers.find(shot.shooter);
+                    if (it != remotePlayers.end()) {
+                        it->second.shotTime = 0.0f;
+                        it->second.swing = 0.0f; // recoil
+                    }
+                    if (shot.blockHit) {
+                        glm::ivec3 normal(0);
+                        normal[shot.face / 2] = shot.face % 2 == 0 ? 1 : -1;
+                        const glm::vec3 position(shot.x, shot.y, shot.z);
+                        bulletHoles.add(position, normal, glm::ivec3(glm::round(position - glm::vec3(normal) * 0.25f)));
+                    }
+                }
+                break;
+            }
+            case PacketType::S2C_GIVE: {
+                GivePayload give;
+                if (PacketSerializer::deserializeGive(pkt.payload, give) && Items::isKnown(give.item) && give.count > 0) {
+                    const int count = std::min<int>(give.count, 64);
+                    const int fitted = receiveItem(give.item, count);
+                    chat->addMessage("", playerName(give.player) + " gave you " + std::to_string(count) + " " + Items::name(give.item) +
+                                         (fitted < count ? " (your hotbar is full)" : ""));
+                }
+                break;
+            }
+            case PacketType::S2C_HEROBRINE: {
+                HerobrinePayload h;
+                if (PacketSerializer::deserializeHerobrine(pkt.payload, h, true)) {
+                    if (h.present) {
+                        herobrine.dropOwnership(); // the last summoned one stays
+                        herobrine.mirror(h.ownerId, {true, glm::vec3(h.x, h.y, h.z), h.yaw, h.pitch});
+                    } else if (herobrine.owned() && h.ownerId == localPlayerId) {
+                        herobrine.dropOwnership(); // someone hit at him
+                    } else {
+                        herobrine.clearMirror(h.ownerId);
+                    }
+                }
+                break;
+            }
+            case PacketType::S2C_HEROBRINE_SUMMON:
+                summonHerobrine();
+                break;
             case PacketType::S2C_PONG: {
                 break;
             }
@@ -660,6 +749,7 @@ namespace {
     }
 }
 
+
 std::string Game::runCommand(const std::string& command) {
     std::istringstream stream(command);
     std::vector<std::string> args;
@@ -667,7 +757,48 @@ std::string Game::runCommand(const std::string& command) {
     const std::string name = lowered(args[0]);
 
     if (name == "/help" || name == "/?") {
-        return "Commands: /tp <x y z | player>, /spawn, /list, /fly, /time [set|add|stop|start], /day, /night";
+        return "Commands: /tp <x y z | player>, /spawn, /list, /fly, /gamemode <survival|creative>, /give [player] <item> [count], /time [set|add|stop|start], /day, /night, /herobrine (F8)";
+    }
+    if (name == "/herobrine") return summonHerobrine();
+    if (name == "/give") {
+        constexpr const char* usage = "Usage: /give [player] <item> [count], e.g. /give pistol or /give Bob stone 32";
+        const auto isCount = [](const std::string& text) {
+            return !text.empty() && text.size() <= 3 && std::all_of(text.begin(), text.end(), [](const unsigned char c) { return std::isdigit(c); });
+        };
+        // "/give <item> [count]" gives to yourself, "/give <player> <item> [count]" to them.
+        size_t itemArg = 1;
+        std::string receiver;
+        if (args.size() >= 3 && !isCount(args[2]) && Items::byName(lowered(args[2])) != 0) {
+            receiver = args[1];
+            itemArg = 2;
+        }
+        if (args.size() <= itemArg || args.size() > itemArg + 2) return usage;
+        const unsigned char item = Items::byName(lowered(args[itemArg]));
+        if (item == 0) return "Unknown item " + args[itemArg] + ". Try pistol, stone, oak_wood, ...";
+        int count = 1;
+        if (args.size() == itemArg + 2) {
+            if (!isCount(args[itemArg + 1])) return usage;
+            count = std::stoi(args[itemArg + 1]);
+        }
+        if (count < 1 || count > 64) return "The count must be 1-64";
+        const std::string itemName = Items::name(item);
+        if (receiver.empty() || lowered(receiver) == lowered(username)) {
+            const int fitted = receiveItem(item, count);
+            if (fitted == 0) return "Your hotbar is full";
+            return "Gave you " + std::to_string(fitted) + " " + itemName;
+        }
+        for (const auto& [id, other] : remotePlayers) {
+            if (lowered(other.username) != lowered(receiver)) continue;
+            Connection* link = multiplayerLink();
+            if (link == nullptr) break;
+            GivePayload give;
+            give.player = id;
+            give.item = item;
+            give.count = static_cast<uint8_t>(count);
+            link->sendPacket(PacketType::C2S_GIVE, PacketSerializer::serializeGive(give));
+            return "Gave " + other.username + " " + std::to_string(count) + " " + itemName;
+        }
+        return "No player called " + receiver + ". Online: /list";
     }
     if (name == "/list") {
         std::string names = username;
@@ -680,8 +811,20 @@ std::string Game::runCommand(const std::string& command) {
         teleport(World::SPAWN);
         return "Teleported to the spawn";
     }
+    if (name == "/gamemode") {
+        const auto modeName = [this] { return player->gameMode == GameMode::Survival ? std::string("survival") : std::string("creative"); };
+        if (args.size() == 1) return "Game mode: " + modeName();
+        const std::string mode = args.size() == 2 ? lowered(args[1]) : "";
+        if (mode == "survival" || mode == "s" || mode == "0") player->setGameMode(GameMode::Survival);
+        else if (mode == "creative" || mode == "c" || mode == "1") player->setGameMode(GameMode::Creative);
+        else return "Usage: /gamemode <survival|creative>";
+        survival.reset();
+        positionSendTimer = RemotePlayer::UPDATE_INTERVAL; // the server learns the mode at once
+        return "Game mode set to " + modeName();
+    }
     if (name == "/fly") {
         if (args.size() != 1) return "Usage: /fly";
+        if (player->gameMode == GameMode::Survival && !player->isFlying) return "You can't fly in survival";
         player->updateFlying();
         return player->isFlying ? "Flying on" : "Flying off";
     }
@@ -769,8 +912,257 @@ void Game::updateMultiplayer() {
         positionSendTimer = 0.0f;
         link->sendPacket(PacketType::C2S_PLAYER_POSITION, PacketSerializer::serializePlayerPosition(
             player->position.x, player->position.y, player->position.z, camera->Yaw, camera->Pitch,
-            player->shiftChanged ? PlayerFlags::SNEAKING : 0)); // shiftChanged: the eyes are lowered
+            static_cast<uint8_t>((player->shiftChanged ? PlayerFlags::SNEAKING : 0) | // shiftChanged: the eyes are lowered
+                                 (scene->heldItem->holdingPistol() ? PlayerFlags::PISTOL : 0) |
+                                 (player->survival() ? 0 : PlayerFlags::CREATIVE))));
     }
+}
+
+// Survival: damage from the surroundings goes to the server, which decides about health and death.
+void Game::updateSurvival() {
+    // Not while the physics wait for the ground (start, respawn, teleport): also protects from the fall after.
+    if (!player->survival() || !spawnChunkReady) {
+        survival.reset();
+        return;
+    }
+    const float dt = std::min(deltaTime, 0.25f);
+    for (const DamageEvent& event : survival.update(dt, *player, *world)) {
+        lastSurroundingsDamage = glfwGetTime();
+        if (Connection* link = multiplayerLink()) {
+            link->sendPacket(PacketType::C2S_DAMAGE, PacketSerializer::serializeDamage(event.amount, static_cast<uint8_t>(event.cause)));
+        } else {
+            damageLocally(event);
+        }
+    }
+
+    // Holding the left button breaks the block under the crosshair over time.
+    const bool holding = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS && mouseInput->cursorLocked() &&
+                         !chat->isInputActive() && !menu->isOpen() && !scene->inventoryOpen && !player->dead &&
+                         !scene->heldItem->holdingPistol(); // the pistol shoots
+    if (holding) mine(dt);
+    else survival.stopMining();
+}
+
+void Game::damageLocally(const DamageEvent& damage) {
+    if (player->dead || !player->survival()) return;
+    const double now = glfwGetTime();
+    localLastDamage = now;
+    player->health = std::max(player->health - damage.amount, 0.0f);
+    scene->onLocalHurt(0);
+    if (player->health > 0.0f) return;
+    player->dead = true;
+    localRespawnTime = now + RESPAWN_SECONDS;
+    const char* how = deathText(damage.cause);
+    chat->addMessage("", std::string("You ") + (how != nullptr ? how : "died"));
+}
+
+void Game::updateLocalHealth() {
+    if (multiplayerLink() != nullptr) return; // the server decides
+    const double now = glfwGetTime();
+    if (player->dead) {
+        if (now < localRespawnTime) return;
+        player->dead = false;
+        player->health = 20.0f;
+        teleport(World::SPAWN);
+        return;
+    }
+    if (player->health < 20.0f && now - localLastDamage > REGENERATION_DELAY && now >= localNextRegeneration) {
+        localNextRegeneration = now + REGENERATION_SECONDS;
+        player->health = std::min(player->health + 1.0f, 20.0f);
+    }
+}
+
+void Game::mine(const float deltaTime) {
+    glm::ivec3 local;
+    Chunk* chunk = nullptr;
+    if (!world->RaycastBlockPos(camera->position, camera->Front, local, chunk) || chunk == nullptr) {
+        survival.stopMining();
+        return;
+    }
+    const unsigned char id = chunk->GetBlockID(local);
+    const glm::ivec3 block(local.x + chunk->chunkPosition.x * Chunk::SIZE, local.y, local.z + chunk->chunkPosition.y * Chunk::SIZE);
+    mineSwingTimer += deltaTime;
+    if (mineSwingTimer >= 0.25f) {
+        mineSwingTimer = 0.0f;
+        scene->heldItem->swing();
+    }
+    if (!survival.mine(deltaTime, block, id)) return;
+    const unsigned char broken = world->BreakBlocks(camera->position, camera->Front);
+    const unsigned char drop = Survival::drop(broken);
+    if (broken != 0 && drop != 0 && !player->addItem(drop)) chat->addMessage("", "Your hotbar is full");
+}
+
+std::string Game::summonHerobrine() {
+    if (!isPlaying()) return "";
+    if (player->dead) return "Not while you are dead";
+    if (!herobrine.summon(*world, camera->position, camera->Front, scene->clearDistance())) return "Herobrine found no ground near you";
+    herobrine.update(0.0f, *world, {{camera->position, camera->Front}}, false); // faces you
+    sendHerobrine();
+    return "Herobrine summoned (F8)";
+}
+
+// One shot of the pistol along the view: the nearest of a block, a player or Herobrine is hit.
+bool Game::shoot() {
+    if (!scene->heldItem->holdingPistol()) return false;
+    if (player->dead || !scene->heldItem->pistol().tryFire()) return true;
+    constexpr float range = 80.0f;
+    const glm::vec3 origin = camera->position, direction = glm::normalize(camera->Front);
+    const std::optional<BlockHit> block = raycastBlocks(*world, origin, direction, range);
+    float nearest = block ? block->distance : range;
+
+    // Players: their boxes, from the feet up.
+    uint32_t target = 0;
+    for (const auto& [id, other] : remotePlayers) {
+        if (other.dead) continue;
+        const glm::vec3 low = other.feet() + glm::vec3(-0.3f, 0.0f, -0.3f);
+        const glm::vec3 high = other.feet() + glm::vec3(0.3f, RemotePlayer::HEIGHT + 0.05f - RemotePlayer::SNEAK_DROP * other.sneakAmount, 0.3f);
+        float enter = 0.0f, leave = nearest;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            if (std::abs(direction[a]) < 1e-6f) {
+                hit = origin[a] >= low[a] && origin[a] <= high[a];
+                continue;
+            }
+            float t0 = (low[a] - origin[a]) / direction[a], t1 = (high[a] - origin[a]) / direction[a];
+            if (t0 > t1) std::swap(t0, t1);
+            enter = std::max(enter, t0);
+            leave = std::min(leave, t1);
+            hit = enter <= leave;
+        }
+        if (hit && enter < nearest) {
+            nearest = enter;
+            target = id;
+        }
+    }
+    const bool herobrineHit = hitHerobrine(nearest);
+
+    ShotPayload shot;
+    shot.target = target;
+    if (target == 0 && !herobrineHit && block) {
+        shot.blockHit = true;
+        shot.x = block->position.x;
+        shot.y = block->position.y;
+        shot.z = block->position.z;
+        const int axis = block->normal.x != 0 ? 0 : block->normal.y != 0 ? 1 : 2;
+        shot.face = static_cast<uint8_t>(axis * 2 + (block->normal[axis] < 0 ? 1 : 0));
+        if (block->normal != glm::ivec3(0)) bulletHoles.add(block->position, block->normal, block->block);
+    }
+    if (Connection* link = multiplayerLink()) link->sendPacket(PacketType::C2S_SHOOT, PacketSerializer::serializeShot(shot, false));
+    return true;
+}
+
+int Game::receiveItem(const unsigned char id, const int count) {
+    if (!Items::isKnown(id) || id == 0) return 0;
+    if (player->survival()) {
+        int given = 0;
+        while (given < count && player->addItem(id)) ++given;
+        return given;
+    }
+    // Creative: counts don't matter, one slot with it is enough.
+    unsigned char* hotbar = player->toolbar->toolbarItems;
+    int slot = -1;
+    for (int i = 0; i < 9 && slot < 0; ++i) {
+        if (hotbar[i] == id) slot = i;
+    }
+    for (int i = 0; i < 9 && slot < 0; ++i) {
+        if (hotbar[i] == 0) slot = i;
+    }
+    if (slot < 0) slot = player->toolbar->slot;
+    hotbar[slot] = id;
+    player->refreshHotbar();
+    return count;
+}
+
+// Hitting at him makes him vanish, for everyone. True if he was in the way.
+bool Game::hitHerobrine(const float reach) {
+    if (!herobrine.hitBy(*world, camera->position, camera->Front, reach)) return false;
+    if (herobrine.owned()) {
+        herobrine.vanishNow();
+        sendHerobrine();
+        herobrine.dropOwnership();
+    } else {
+        if (Connection* link = multiplayerLink()) link->sendPacket(PacketType::C2S_HEROBRINE_HIT, {});
+        herobrine.clearMirror(herobrine.mirroredOwner());
+    }
+    return true;
+}
+
+// The owner tells the others where he is.
+void Game::sendHerobrine() {
+    herobrineSendTimer = 0.0f;
+    Connection* link = multiplayerLink();
+    if (link == nullptr || localPlayerId == 0) return;
+    const Herobrine::State& s = herobrine.state();
+    HerobrinePayload payload;
+    payload.present = s.present;
+    payload.x = s.feet.x;
+    payload.y = s.feet.y;
+    payload.z = s.feet.z;
+    payload.yaw = s.yaw;
+    payload.pitch = s.pitch;
+    link->sendPacket(PacketType::C2S_HEROBRINE, PacketSerializer::serializeHerobrine(payload, false));
+}
+
+void Game::updateHerobrine() {
+    const float dt = std::min(deltaTime, 0.25f);
+    bulletHoles.update(dt, *world);
+    herobrine.animateMirror(dt);
+
+    if (herobrine.owned() && herobrine.state().present) {
+        // Everyone alive can see him: this player first, he stares at them.
+        std::vector<Herobrine::Observer> observers{{camera->position, camera->Front}};
+        for (const auto& entry : remotePlayers) {
+            const RemotePlayer& p = entry.second;
+            if (p.dead) continue;
+            const float yaw = glm::radians(p.yaw), pitch = glm::radians(p.pitch);
+            observers.push_back({p.smoothPosition(),
+                                 glm::vec3(std::cos(yaw) * std::cos(pitch), std::sin(pitch), std::sin(yaw) * std::cos(pitch))});
+        }
+        const bool changed = herobrine.update(dt, *world, observers, player->dead);
+        herobrineSendTimer += dt;
+        if (changed || herobrineSendTimer >= 0.2f) sendHerobrine();
+        if (!herobrine.state().present) herobrine.dropOwnership();
+    }
+
+    // Only the game that hosts (or plays alone) rolls for his random visits, so he never comes twice.
+    if (!hostServer && multiplayerLink() != nullptr) return;
+    herobrinePlayTime += dt;
+    if (herobrinePlayTime < HerobrineRules::FIRST_CHANCE_SECONDS || herobrine.present()) return;
+    herobrineRollTimer += dt;
+    if (herobrineRollTimer < HerobrineRules::ROLL_SECONDS) return;
+    herobrineRollTimer = 0.0f;
+    const float chance = scene->daylight.night > 0.5f ? HerobrineRules::NIGHT_CHANCE : HerobrineRules::DAY_CHANCE;
+    if (std::uniform_real_distribution<float>(0.0f, 1.0f)(random) >= chance) return;
+    // Whom he visits.
+    std::vector<uint32_t> targets;
+    if (!player->dead) targets.push_back(localPlayerId);
+    for (const auto& entry : remotePlayers) {
+        if (!entry.second.dead) targets.push_back(entry.first);
+    }
+    if (targets.empty()) return;
+    const uint32_t target = targets[std::uniform_int_distribution<size_t>(0, targets.size() - 1)(random)];
+    if (target == localPlayerId || !hostServer) summonHerobrine();
+    else hostServer->sendPacket(PacketType::C2S_HEROBRINE_SUMMON, PacketSerializer::serializeId(target));
+}
+
+// The packet doesn't say who hit: the nearest player it is. -1 = on the left, 1 = right, 0 = ahead or behind.
+int Game::hitSide() const {
+    const RemotePlayer* nearest = nullptr;
+    float nearestDistance = 1e9f;
+    for (const auto& entry : remotePlayers) {
+        if (entry.second.dead) continue;
+        const float distance = glm::distance(entry.second.smoothPosition(), player->position);
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = &entry.second;
+        }
+    }
+    if (nearest == nullptr) return 0;
+    glm::vec3 toAttacker = nearest->smoothPosition() - player->position;
+    toAttacker.y = 0.0f;
+    if (glm::length(toAttacker) < 0.01f) return 0;
+    const float side = glm::dot(glm::normalize(toAttacker), camera->Right);
+    return side > 0.35f ? 1 : side < -0.35f ? -1 : 0;
 }
 
 std::string Game::playerName(const uint32_t id) const {

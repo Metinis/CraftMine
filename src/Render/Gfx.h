@@ -51,10 +51,17 @@ namespace gfx {
     void setVsync(bool enabled);
     void toggleFullscreen(GLFWwindow* window);
 
+    // How drawItems draws. By default as the toolbar and the held block: over everything, back faces culled.
+    struct ItemDrawOptions {
+        bool depth = false; // test and write depth (models that overlap themselves, or stand in the world)
+        bool cull = true;   // false for double sided models
+    };
+
     // UI drawing into whatever render pass is currently active.
     void drawUI(const Buffer& positions, const Buffer& uvs, int vertexCount, const Texture& texture);
     void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness,
-                   const Buffer& indices, int indexCount, const glm::mat4& model, const Texture& texture, const glm::vec3& light = glm::vec3(1.0f));
+                   const Buffer& indices, int indexCount, const glm::mat4& model, const Texture& texture, const glm::vec3& light = glm::vec3(1.0f),
+                   const ItemDrawOptions& options = {});
 
     // Triangles with clip space positions in xy and texture coordinates in zw, tinted by `color`.
     void drawText(const std::vector<glm::vec4>& vertices, const glm::vec4& color, const Texture& atlas);

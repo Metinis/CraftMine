@@ -8,6 +8,7 @@ layout(location = 0) out vec3 worldPos;
 layout(location = 1) out vec3 normal;
 layout(location = 2) out vec2 uv;
 layout(location = 3) flat out vec3 tint;
+layout(location = 4) flat out float skinLayer;
 
 // Model space in skin pixels: x = forward, y = up, z = the player's right. Parts: head, body,
 // right arm, left arm, right leg, left leg.
@@ -33,7 +34,9 @@ vec3 posePart(vec3 v, int part, PlayerInstance player) {
     float swing = sin(sqrt(player.pose.w) * kPi); // 0 when idle
     switch (part) {
         case 0: return rotateY(rotateZ(v, player.pose.z), player.head.x);
-        case 2: return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
+        case 2: // the right arm; aims where the head looks while holding the pistol (recoil after a shot)
+            if (player.head.w > 0.5f) return rotateY(rotateZ(v, kPi * 0.5f + player.pose.z + swing * 0.35f), player.head.x);
+            return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
         case 3: return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
         case 4: return rotateZ(v, walk);
         case 5: return rotateZ(v, -walk);
@@ -94,5 +97,6 @@ void main() {
     worldPos = player.feet.xyz + rotateY(p, player.feet.w);
     normal = rotateY(n, player.feet.w);
     tint = player.tint.rgb;
+    skinLayer = player.head.z;
     gl_Position = frame.viewProj * vec4(worldPos, 1.0f);
 }

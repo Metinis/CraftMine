@@ -791,10 +791,42 @@ namespace gfx {
                 [enc setDepthStencilState:c.depthLessEqualRead];
                 [enc setVertexBuffer:gfx::native(input.outlineVertices) offset:0 atIndex:BI_OUTLINE];
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeLine
-                                indexCount:48
+                                indexCount:input.outlineIndexCount
                                  indexType:MTLIndexTypeUInt32
                                indexBuffer:gfx::native(input.outlineIndices)
                          indexBufferOffset:0];
+            }
+            if (input.hasCrack) {
+                gfx::PipelineDesc d;
+                d.vertex = "crack_vs";
+                d.fragment = "crack_fs";
+                d.colorFormats[0] = kSceneFormat;
+                d.depthFormat = kDepthFormat;
+                d.blend = gfx::Blend::Alpha;
+                const uint32_t layer = static_cast<uint32_t>(input.terrain->layer());
+                [enc setRenderPipelineState:gfx::renderPipeline(d)];
+                [enc setDepthStencilState:c.depthLessEqualRead];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBytes:&input.crack length:sizeof(input.crack) atIndex:BI_MODEL];
+                [enc setFragmentBytes:&layer length:sizeof(layer) atIndex:0];
+                [enc setFragmentTexture:gfx::native(*input.terrain) atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:36];
+            }
+            if (!input.bulletHoles.empty()) {
+                gfx::PipelineDesc d;
+                d.vertex = "bullet_hole_vs";
+                d.fragment = "bullet_hole_fs";
+                d.colorFormats[0] = kSceneFormat;
+                d.depthFormat = kDepthFormat;
+                d.blend = gfx::Blend::Alpha;
+                id<MTLBuffer> holes = [c.device newBufferWithBytes:input.bulletHoles.data()
+                                                            length:input.bulletHoles.size() * sizeof(BulletHoleInstance)
+                                                           options:MTLResourceStorageModeShared];
+                [enc setRenderPipelineState:gfx::renderPipeline(d)];
+                [enc setDepthStencilState:c.depthLessEqualRead];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBuffer:holes offset:0 atIndex:BI_INSTANCES];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:input.bulletHoles.size()];
             }
 
             if (input.shadeWater) {
@@ -846,6 +878,7 @@ namespace gfx {
 
             // Over the world but below the underwater tint and the UI.
             gfx::setActiveEncoder(enc, kSceneFormat, kDepthFormat);
+            if (input.drawWorldModels) input.drawWorldModels();
             input.drawHeldItem();
             input.drawBackgroundUI();
             gfx::setActiveEncoder(nil, MTLPixelFormatInvalid, MTLPixelFormatInvalid);

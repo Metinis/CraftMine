@@ -3,6 +3,8 @@
 //
 
 #include "Toolbar.h"
+#include "Items/Items.h"
+#include "Items/ItemIcons.h"
 #include "WorldGen/ChunkMeshGeneration.h"
 
 Toolbar::Toolbar()
@@ -117,6 +119,11 @@ void Toolbar::setID(const unsigned char id, const unsigned char _slot) {
 void Toolbar::renderItems(const Texture& terrainTexture) const{
     gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
                    glm::mat4(1.0f), terrainTexture);
+    std::vector<std::pair<glm::vec2, unsigned char>> icons;
+    for (int i = 0; i < 9; ++i) {
+        if (Items::isItem(toolbarItems[i])) icons.push_back({{-halfToolbarWidth + slotWidth * (static_cast<float>(i) + 0.5f), toolbarBottomY + toolbarHeight * 0.5f}, toolbarItems[i]});
+    }
+    ItemIcons::draw(icons, slotWidth * 0.5f * static_cast<float>(gfx::drawableWidth()) * 0.75f);
 }
 
 void Toolbar::loadItemsRendering() {
@@ -125,7 +132,7 @@ void Toolbar::loadItemsRendering() {
     glm::mat4 rotationX = glm::rotate(glm::mat4(1.0f), glm::radians(25.0f), glm::vec3(1.0f,0.0f, 0.0f));
     glm::mat4 rotationY = glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f,1.0f, 0.0f));
     for(int i = 0; i < 9; i++){
-        if(toolbarItems[i] != 0){
+        if(toolbarItems[i] != 0 && !Items::isItem(toolbarItems[i])){ // items are flat icons, see renderItems
             toolbarCenterX = -halfToolbarWidth * 22.0f + (slotWidth) * 22.0f  / 2 + static_cast<float>(i) * 1.2f * (slotWidth) * 22.0f ;
 
             auto blockCenter = glm::vec3(toolbarCenterX - 1.47f, -13.5f, 0.0f);

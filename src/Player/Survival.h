@@ -1,0 +1,54 @@
+#pragma once
+#include <cstdint>
+#include <vector>
+#include <glm/glm.hpp>
+
+class Player;
+class World;
+
+// Why a player lost health. Sent to the server with the damage and back with a death.
+enum class DamageCause : uint8_t { Attack = 0, Fall = 1, Drowning = 2, Lava = 3, Void = 4, Shot = 5 };
+
+struct DamageEvent {
+    float amount;
+    DamageCause cause;
+};
+
+// Survival rules on this player's side: damage from the surroundings, and breaking blocks over time.
+class Survival {
+public:
+    static constexpr float MAX_AIR = 10.0f; // seconds under water
+
+    // After spawning, respawning, teleporting or changing the game mode: no fall damage until the next landing.
+    void reset();
+    // Damage taken since the last call.
+    std::vector<DamageEvent> update(float deltaTime, const Player& player, const World& world);
+
+    float air() const { return airLeft; }
+    bool underwater() const { return headInWater; }
+
+    // Mining: progress on the block under the crosshair. Returns true when it breaks.
+    bool mine(float deltaTime, const glm::ivec3& block, unsigned char blockID);
+    void stopMining();
+    float miningProgress() const { return mining ? progress : 0.0f; } // 0..1
+    glm::ivec3 miningTarget() const { return target; }
+
+    // Seconds to break by hand; negative = can't be broken.
+    static float hardness(unsigned char blockID);
+    // What breaking the block gives; 0 = nothing.
+    static unsigned char drop(unsigned char blockID);
+
+private:
+    float highest = 0.0f;       // eye height, the highest since standing on the ground
+    bool fallProtected = true;  // until the next landing
+    bool wasGrounded = false;
+    float airLeft = MAX_AIR;
+    bool headInWater = false;
+    float drownTimer = 0.0f;
+    float lavaTimer = 0.0f;
+    float voidTimer = 0.0f;
+
+    bool mining = false;
+    glm::ivec3 target{0};
+    float progress = 0.0f;
+};

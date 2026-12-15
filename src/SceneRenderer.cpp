@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iostream>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <GLFW/glfw3.h>
 
@@ -46,7 +47,8 @@ namespace {
             instance.pose = cm_float4(p.walkPhase, p.dead ? 0.0f : p.walkAmount, glm::radians(glm::clamp(p.pitch, -89.0f, 89.0f)), p.swing);
             instance.tint = p.dead ? cm_float4(1.0f, 0.45f, 0.45f, 1.0f)
                                    : cm_float4(1.0f, 1.0f - 0.6f * hurt, 1.0f - 0.6f * hurt, 0.0f);
-            instance.head = cm_float4(glm::radians(RemotePlayer::wrapDegrees(p.yaw - p.bodyYaw)), p.dead ? 0.0f : p.sneakAmount, 0.0f, 0.0f);
+            instance.head = cm_float4(glm::radians(RemotePlayer::wrapDegrees(p.yaw - p.bodyYaw)), p.dead ? 0.0f : p.sneakAmount, PLAYER_SKIN_STEVE,
+                                      p.holdingPistol && !p.dead ? 1.0f : 0.0f);
             instances.push_back(instance);
         }
         return instances;
@@ -57,7 +59,7 @@ SceneRenderer::SceneRenderer(Camera& _camera, Player& _player) : camera(_camera)
     initialiseTextures();
     ui = new Crosshair();
     versionText = new VersionText();
-    textRenderer = new TextRenderer("../resources/fonts/default.ttf", 18.0f);
+    textRenderer = new TextRenderer();
     updateFog(World::viewDistance);
     statsEnabled = std::getenv("CRAFTMINE_STATS") != nullptr;
     const char* startMode = std::getenv("CRAFTMINE_RENDER_MODE");
@@ -79,9 +81,23 @@ void SceneRenderer::initialiseTextures() {
     worldTexture = new Texture(terrainFrames);
     guiTexture = new Texture("../resources/gui/gui.png");
     inventoryTexture = new Texture("../resources/gui/inventory.png");
+    iconsTexture = new Texture("../resources/gui/icons.png");
     // Upper half of a CC0 panorama (see readme), turned so its sun glow matches the sun at noon.
     skyTexture = new Texture("../resources/texture/sky.jpg");
-    playerSkinTexture = new Texture("../resources/texture/steve.png");
+    // A layer per skin, see PLAYER_SKIN_*.
+    playerSkinTexture = new Texture(std::vector<std::string>{"../resources/texture/steve.png", "../resources/texture/herobrine.png"});
+
+    // White, transparent in the middle and more and more opaque towards the edges.
+    constexpr int vignetteSize = 64;
+    std::vector<unsigned char> vignette(vignetteSize * vignetteSize * 4, 255);
+    for (int y = 0; y < vignetteSize; ++y) {
+        for (int x = 0; x < vignetteSize; ++x) {
+            const glm::vec2 p = (glm::vec2(x, y) + 0.5f) / static_cast<float>(vignetteSize) * 2.0f - 1.0f;
+            const float edge = glm::smoothstep(0.45f, 1.25f, glm::length(p));
+            vignette[(y * vignetteSize + x) * 4 + 3] = static_cast<unsigned char>(edge * 255.0f);
+        }
+    }
+    vignetteTexture = std::make_unique<Texture>(vignette.data(), vignetteSize, vignetteSize);
     cursorBlock = new CursorBlock();
     heldItem = new HeldItem();
 
@@ -153,6 +169,7 @@ void SceneRenderer::changeSlotToolbar(const int slot) const {
 // ---------------------------------------------------------------------------
 // Block outline
 // ---------------------------------------------------------------------------
+// Outline of the block under the crosshair.
 void SceneRenderer::updateOutlineBuffers(const glm::ivec3& globalPos, const unsigned char blockID){
     const std::vector<glm::vec3> vertices = Block::GetOutline(globalPos, blockID);
     std::vector<uint32_t> indices;
@@ -174,6 +191,7 @@ void SceneRenderer::updateOutlineBuffers(const glm::ivec3& globalPos, const unsi
     }
     outlineVertices.setData(vertices);
     outlineIndices.setData(indices);
+    outlineIndexCount = static_cast<uint32_t>(indices.size());
 }
 
 void SceneRenderer::renderBlockOutline(const World& world)
@@ -219,20 +237,139 @@ void SceneRenderer::renderHud() const{
 
     textRenderer->setScreenDimensions(gfx::drawableWidth(), gfx::drawableHeight());
     const int textWidth = textRenderer->layoutWidth(), textHeight = textRenderer->layoutHeight();
-    if (multiplayer) {
-        const std::string health = "HP: " + std::to_string(static_cast<int>(player.health)) + "/20";
-        textRenderer->renderText(health, 11.0f, static_cast<float>(textHeight) - 19.0f, glm::vec3(0.0f), 1.0f);
-        textRenderer->renderText(health, 10.0f, static_cast<float>(textHeight) - 20.0f, glm::vec3(1.0f, 0.3f, 0.3f), 1.0f);
-        if (player.dead) {
-            const std::string text = "You died! Respawning...";
-            constexpr float scale = 3.0f;
-            const float x = (static_cast<float>(textWidth) - textRenderer->measureTextWidth(text, scale)) * 0.5f;
-            textRenderer->renderText(text, x + scale, static_cast<float>(textHeight) * 0.5f + scale, glm::vec3(0.0f), 1.0f, scale);
-            textRenderer->renderText(text, x, static_cast<float>(textHeight) * 0.5f, glm::vec3(1.0f, 0.2f, 0.2f), 1.0f, scale);
-        }
+    renderHurtFlash();
+    if (player.survival() && !inventoryOpen) renderSurvivalHud();
+    // Rounds in the pistol, bottom right.
+    if (heldItem->holdingPistol() && !inventoryOpen) {
+        const Pistol& gun = heldItem->pistol();
+        const std::string text = gun.reloading() ? "Reloading..." : std::to_string(gun.rounds()) + " / " + std::to_string(Pistol::MAGAZINE);
+        constexpr float scale = 1.5f;
+        textRenderer->renderTextShadowed(text, static_cast<float>(textWidth) - textRenderer->measureTextWidth(text, scale) - 24.0f,
+                                         static_cast<float>(textHeight) - 24.0f, gun.rounds() == 0 ? glm::vec3(1.0f, 0.35f, 0.3f) : glm::vec3(1.0f), 1.0f, scale);
+    }
+    if (player.dead) {
+        const std::string text = "You died! Respawning...";
+        constexpr float scale = 3.0f;
+        const float x = (static_cast<float>(textWidth) - textRenderer->measureTextWidth(text, scale)) * 0.5f;
+        textRenderer->renderTextShadowed(text, x, static_cast<float>(textHeight) * 0.5f, glm::vec3(1.0f, 0.2f, 0.2f), 1.0f, scale);
     }
     renderNameTags();
     if (chat != nullptr) chat->render(*textRenderer, textWidth, textHeight, glfwGetTime());
+}
+
+namespace {
+    // Cells of icons.png: 9x9 pixels side by side in a 64x16 image.
+    enum Icon { HEART = 0, HALF_HEART = 1, EMPTY_HEART = 2, BUBBLE = 3 };
+}
+
+void SceneRenderer::drawIcons(const std::vector<std::pair<glm::vec4, int>>& icons) const {
+    if (icons.empty() || iconsTexture == nullptr) return;
+    std::vector<glm::vec2> positions, uvs;
+    for (const auto& [r, icon] : icons) {
+        const float u0 = static_cast<float>(icon * 9) / 64.0f, u1 = u0 + 9.0f / 64.0f, v0 = 0.0f, v1 = 9.0f / 16.0f;
+        positions.insert(positions.end(), {{r.z, r.y}, {r.x, r.y}, {r.x, r.w}, {r.x, r.w}, {r.z, r.w}, {r.z, r.y}});
+        uvs.insert(uvs.end(), {{u1, v1}, {u0, v1}, {u0, v0}, {u0, v0}, {u1, v0}, {u1, v1}});
+    }
+    const gfx::Buffer positionBuffer(positions), uvBuffer(uvs);
+    gfx::drawUI(positionBuffer, uvBuffer, static_cast<int>(positions.size()), *iconsTexture);
+}
+
+// Hearts and air above the toolbar, and the stack counts. (Mining shows as cracks on the block.)
+void SceneRenderer::renderSurvivalHud() const {
+    const float width = static_cast<float>(gfx::drawableWidth()), height = static_cast<float>(gfx::drawableHeight());
+    // The toolbar spans x -0.375..0.375 and y -0.95..-0.8 in clip space; ten hearts fill half of it.
+    constexpr float toolbarLeft = -0.375f, toolbarRight = 0.375f, toolbarTop = -0.8f, toolbarBottom = -0.95f;
+    const float stepPixels = 0.375f * width * 0.5f / 10.0f;
+    const float iconPixels = stepPixels * 9.0f / 8.0f;
+    const glm::vec2 icon(iconPixels * 2.0f / width, iconPixels * 2.0f / height); // in clip space
+    const float step = stepPixels * 2.0f / width;
+    const float rowBottom = toolbarTop + 0.015f;
+
+    std::vector<std::pair<glm::vec4, int>> icons;
+    // Hearts blink right after a hit.
+    const double sinceHurt = glfwGetTime() - hurtStart;
+    const bool blink = sinceHurt >= 0.0 && sinceHurt < 0.5 && std::fmod(sinceHurt, 0.2) < 0.1;
+    const int health = static_cast<int>(std::ceil(player.health));
+    for (int i = 0; i < 10; ++i) {
+        const float x = toolbarLeft + static_cast<float>(i) * step;
+        const int kind = blink || player.dead ? EMPTY_HEART : health >= 2 * i + 2 ? HEART : health == 2 * i + 1 ? HALF_HEART : EMPTY_HEART;
+        if (kind != EMPTY_HEART) icons.push_back({{x, rowBottom, x + icon.x, rowBottom + icon.y}, EMPTY_HEART}); // the outline behind
+        icons.push_back({{x, rowBottom, x + icon.x, rowBottom + icon.y}, kind});
+    }
+    // Air, from the right, while it isn't full.
+    if (survival != nullptr && survival->air() < Survival::MAX_AIR) {
+        const int bubbles = static_cast<int>(std::ceil(survival->air() / Survival::MAX_AIR * 10.0f));
+        for (int i = 0; i < bubbles; ++i) {
+            const float x = toolbarRight - icon.x - static_cast<float>(i) * step;
+            icons.push_back({{x, rowBottom, x + icon.x, rowBottom + icon.y}, BUBBLE});
+        }
+    }
+    drawIcons(icons);
+
+    // Stack counts in the bottom right corner of the slots.
+    const float layoutWidth = static_cast<float>(textRenderer->layoutWidth()), layoutHeight = static_cast<float>(textRenderer->layoutHeight());
+    const float slotWidth = (toolbarRight - toolbarLeft) / 9.0f;
+    for (int i = 0; i < 9; ++i) {
+        const int count = player.survivalSlots[i].count;
+        if (count <= 1) continue;
+        const std::string text = std::to_string(count);
+        const float right = (toolbarLeft + slotWidth * static_cast<float>(i + 1) - slotWidth * 0.12f + 1.0f) * 0.5f * layoutWidth;
+        const float baseline = (1.0f - (toolbarBottom + 0.025f)) * 0.5f * layoutHeight;
+        textRenderer->renderTextShadowed(text, right - textRenderer->measureTextWidth(text), baseline, glm::vec3(1.0f), 1.0f);
+    }
+}
+
+// The pistol in the right hand of other players who hold it, placed like the aiming arm of
+// player_vs (Raster.metal): the arm points where they look and kicks up after a shot.
+void SceneRenderer::renderWorldGuns() const {
+    if (remotePlayers == nullptr || !heldItem->pistol().loaded()) return;
+    const float aspect = static_cast<float>(gfx::drawableWidth()) / static_cast<float>(gfx::drawableHeight());
+    // GL style, with the world's near and far: the same depth as the world's.
+    const glm::mat4 viewProjection = glm::perspectiveRH_NO(glm::radians(cameraFovY), aspect, cameraNearPlane, cameraFarPlane) * view;
+    const glm::vec3 light = glm::clamp(daylight.ambientLight / 0.5f * 0.75f + 0.25f, glm::vec3(0.2f), glm::vec3(1.0f));
+    constexpr float pixel = 1.75f / 32.0f; // of the player model
+    for (const auto& entry : *remotePlayers) {
+        const RemotePlayer& p = entry.second;
+        if (!p.holdingPistol || p.dead) continue;
+        const float recoil = std::sin(std::sqrt(p.swing) * glm::pi<float>()) * 0.35f;
+        const float pitch = glm::radians(glm::clamp(p.pitch, -89.0f, 89.0f));
+        const float angle = glm::half_pi<float>() + pitch + recoil;
+        const float headYaw = glm::radians(RemotePlayer::wrapDegrees(p.yaw - p.bodyYaw));
+        const float bodyYaw = glm::radians(p.bodyYaw);
+        // The hand: the end of the arm hanging from the shoulder, turned like the arm.
+        glm::vec3 hand(9.0f * std::sin(angle), -9.0f * std::cos(angle), 0.0f);
+        hand = glm::vec3(hand.x * std::cos(headYaw) - hand.z * std::sin(headYaw), hand.y, hand.x * std::sin(headYaw) + hand.z * std::cos(headYaw));
+        hand += glm::vec3(0.0f, 22.0f - 3.2f * p.sneakAmount, 6.0f);
+        hand *= pixel;
+        const glm::vec3 handWorld = p.feet() + glm::vec3(hand.x * std::cos(bodyYaw) - hand.z * std::sin(bodyYaw), hand.y,
+                                                         hand.x * std::sin(bodyYaw) + hand.z * std::cos(bodyYaw));
+        // Barrel along the view, +y up, -x to the right (as in the model's rig).
+        const float yaw = glm::radians(p.yaw), aim = pitch + recoil;
+        const glm::vec3 forward(std::cos(yaw) * std::cos(aim), std::sin(aim), std::sin(yaw) * std::cos(aim));
+        const glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+        const glm::vec3 up = glm::cross(right, forward);
+        const glm::mat4 model(glm::vec4(-right, 0.0f), glm::vec4(up, 0.0f), glm::vec4(forward, 0.0f), glm::vec4(handWorld, 1.0f));
+        heldItem->pistol().renderInWorld(viewProjection, model * glm::scale(glm::mat4(1.0f), glm::vec3(1.1f)), light, p.shotTime < 0.06f);
+    }
+}
+
+void SceneRenderer::onLocalHurt(const int side) {
+    hurtStart = glfwGetTime();
+    hurtSide = side;
+}
+
+// Red screen edges that fade, stronger on the side the hit came from.
+void SceneRenderer::renderHurtFlash() const {
+    const double sinceHurt = glfwGetTime() - hurtStart;
+    if (sinceHurt < 0.0 || sinceHurt >= HURT_FLASH_SECONDS || !vignetteTexture) return;
+    const float t = static_cast<float>(sinceHurt / HURT_FLASH_SECONDS);
+    const float alpha = 0.85f * (1.0f - t) * (1.0f - t);
+    // The quad reaches past the other side of the screen, so only the hit side's edge shows fully.
+    const float left = hurtSide > 0 ? -1.8f : -1.0f;
+    const float right = hurtSide < 0 ? 1.8f : 1.0f;
+    gfx::drawText({{left, 1.0f, 0.0f, 0.0f}, {right, 1.0f, 1.0f, 0.0f}, {right, -1.0f, 1.0f, 1.0f},
+                   {left, 1.0f, 0.0f, 0.0f}, {right, -1.0f, 1.0f, 1.0f}, {left, -1.0f, 0.0f, 1.0f}},
+                  glm::vec4(0.75f, 0.0f, 0.0f, alpha), *vignetteTexture);
 }
 
 // Names above the heads of the other players.
@@ -256,8 +393,7 @@ void SceneRenderer::renderNameTags() const {
         const float x = (ndc.x * 0.5f + 0.5f) * width - textRenderer->measureTextWidth(p.username, scale) * 0.5f;
         const float y = (0.5f - ndc.y * 0.5f) * height;
         const float alpha = 1.0f - glm::smoothstep(maxDistance * 0.75f, maxDistance, distance);
-        textRenderer->renderText(p.username, x + scale, y + scale, glm::vec3(0.0f), alpha, scale);
-        textRenderer->renderText(p.username, x, y, glm::vec3(1.0f), alpha, scale);
+        textRenderer->renderTextShadowed(p.username, x, y, glm::vec3(1.0f), alpha, scale);
     }
 }
 
@@ -308,6 +444,14 @@ void SceneRenderer::renderFrame(const World& world) {
     const int width = gfx::drawableWidth(), height = gfx::drawableHeight();
 
     view = camera.GetViewMatrix();
+    // Hit: the view rolls towards the hit side (or nods down) and comes back.
+    const double sinceHurt = glfwGetTime() - hurtStart;
+    if (sinceHurt >= 0.0 && sinceHurt < HURT_TILT_SECONDS) {
+        const float t = static_cast<float>(sinceHurt / HURT_TILT_SECONDS);
+        const float amount = std::sin(t * glm::pi<float>()) * (1.0f - t * 0.5f);
+        if (hurtSide != 0) view = glm::rotate(glm::mat4(1.0f), glm::radians(8.0f) * amount * static_cast<float>(hurtSide), glm::vec3(0.0f, 0.0f, 1.0f)) * view;
+        else view = glm::rotate(glm::mat4(1.0f), glm::radians(4.0f) * amount, glm::vec3(1.0f, 0.0f, 0.0f)) * view;
+    }
     // Clip space depth is [0, 1] in both Metal and Vulkan.
     proj = glm::perspectiveRH_ZO(glm::radians(cameraFovY), static_cast<float>(width) / static_cast<float>(height),
                                  cameraNearPlane, cameraFarPlane);
@@ -409,10 +553,24 @@ void SceneRenderer::renderFrame(const World& world) {
     input.lights = blockLights.buffer();
     input.hasLights = !blockLights.empty();
     input.players = playerInstances(remotePlayers, camera.position);
+    if (herobrine != nullptr) {
+        if (const std::optional<PlayerInstance> h = herobrine->instance()) input.players.push_back(*h);
+    }
     input.playerSkin = playerSkinTexture;
     input.hasOutline = hasOutline;
     input.outlineVertices = outlineVertices;
     input.outlineIndices = outlineIndices;
+    input.outlineIndexCount = outlineIndexCount;
+    input.bulletHoles = bulletHoles != nullptr ? bulletHoles->instances() : std::vector<BulletHoleInstance>{};
+    input.drawWorldModels = [this] { renderWorldGuns(); };
+    // The block being broken in survival: a crack texture of the atlas over it.
+    input.hasCrack = false;
+    if (survival != nullptr && survival->miningProgress() > 0.0f) {
+        const glm::vec3 block(survival->miningTarget());
+        const int stage = std::min(static_cast<int>(survival->miningProgress() * 10.0f), 9);
+        input.hasCrack = true;
+        input.crack.block = cm_float4(block.x, block.y, block.z, static_cast<float>(CRACK_FIRST_TILE + stage));
+    }
     input.drawChunks = [&world](const gfx::ChunkLayer layer) { world.renderMeshes(layer); };
     input.drawHeldItem = [&] { renderHeldItem(world, u.deltaTime); };
     input.drawBackgroundUI = [this] {

@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include "Graphics/Texture.h"
 #include "Render/Gfx.h"
+#include "Items/Pistol.h"
 
 // First person view model: the block in the selected toolbar slot, or the arm if it is empty.
 class HeldItem {
@@ -10,6 +11,11 @@ public:
 
     // Starts the swing played when breaking or placing a block.
     void swing();
+    // The pistol's view model, ammo and animations (shown while it is selected).
+    Pistol& pistol() { return gun; }
+    const Pistol& pistol() const { return gun; }
+    bool holdingPistol() const;
+
     // Counts the swings, for showing them to other players.
     uint32_t swingCount() const { return swings; }
 
@@ -25,6 +31,7 @@ private:
         int indexCount = 0;
     };
     Texture armTexture;
+    Pistol gun;
     Model arm;
     Model item;
 

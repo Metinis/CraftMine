@@ -23,8 +23,8 @@ namespace {
 
     constexpr float BUTTON_HEIGHT = 60.0f;
     constexpr float ROW = 78.0f;
-    constexpr float TEXT_SCALE = 1.8f;
-    constexpr float NOTE_SCALE = 1.6f;
+    constexpr float TEXT_SCALE = 1.5f; // font pixels of 3 units: capitals are 21 high
+    constexpr float NOTE_SCALE = 1.25f;
     constexpr unsigned char WHITE_PIXEL[4] = {255, 255, 255, 255};
 
     const glm::vec3 WHITE(1.0f);
@@ -323,9 +323,7 @@ void Menu::fill(const glm::vec2 min, const glm::vec2 max, const glm::vec4& color
 void Menu::drawText(const TextRenderer& text, const std::string& line, const float x, const float y, const float scale, const glm::vec3& color) const {
     // Text has its own units, which don't shrink with small windows.
     const float unit = static_cast<float>(text.layoutHeight()) / windowSize.y;
-    const float shadow = std::max(scale, 1.0f) * 1.5f;
-    text.renderText(line, (x + shadow) * unit, (y + shadow) * unit, color * 0.2f, 1.0f, scale * unit);
-    text.renderText(line, x * unit, y * unit, color, 1.0f, scale * unit);
+    text.renderTextShadowed(line, x * unit, y * unit, color, 1.0f, scale * unit);
 }
 
 void Menu::drawCentered(const TextRenderer& text, const std::string& line, const float y, const float scale, const glm::vec3& color) const {
@@ -374,14 +372,14 @@ void Menu::render(const TextRenderer& text, const Texture& gui, const int width,
     }
 
     for (const Widget& widget : widgets) {
-        const float baseline = widget.center.y + 9.0f;
+        const float baseline = widget.center.y + 10.5f; // centres the capitals
         if (widget.value != nullptr) {
             const glm::vec2 min = widget.center - widget.size * 0.5f, max = widget.center + widget.size * 0.5f;
             const bool focused = focus == widget.value;
             const glm::vec3 border = focused ? WHITE : GREY;
             fill(min - 3.0f, max + 3.0f, glm::vec4(border, 1.0f));
             fill(min, max, {0.0f, 0.0f, 0.0f, 1.0f});
-            drawText(text, widget.label, min.x, min.y - 14.0f, 1.4f, NOTE);
+            drawText(text, widget.label, min.x, min.y - 14.0f, 1.0f, NOTE);
             const bool blink = focused && std::fmod(glfwGetTime(), 1.0) < 0.5;
             // Show the end of text that is too long.
             std::string shown = *widget.value;
