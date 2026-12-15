@@ -3,11 +3,27 @@
 //
 
 #include "Input.h"
+#include "Player/Chat.h"
+#include "Network/PacketTypes.h"
+#include "Render/Gfx.h"
 
 Input::Input(Camera& _camera, World& _world, SceneRenderer& _scene, Player& _player, Game& _game) : lastX(1280 / 2.0f), lastY(720 / 2.0f),
                                                                                             camera(_camera), world(_world), scene(_scene), player(_player), game(_game), firstMouse(true) {}
 
+void Input::captureCursor(GLFWwindow* window, const bool capture) {
+    glfwSetInputMode(window, GLFW_CURSOR, capture ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    isCursorLocked = capture;
+    firstMouse = true; // the position jumps
+    if (!capture) player.isShifting = false;
+}
+
 void Input::processMouse(GLFWwindow *window, const double xposIn, const double yposIn) {
+    if (game.menu->isOpen()) {
+        int width, height;
+        glfwGetWindowSize(window, &width, &height);
+        if (width > 0 && height > 0) game.menu->moveCursor({xposIn / width, yposIn / height});
+        return;
+    }
     if(isCursorLocked){
         const auto xPos = static_cast<float>(xposIn);
         const auto yPos = static_cast<float>(yposIn);
@@ -51,10 +67,18 @@ void Input::scroll_callback(GLFWwindow* window, const double xoffset, const doub
 }
 
 void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int action, int mods) {
+    if (game.menu->isOpen()) {
+        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) game.menu->click();
+        return;
+    }
+    if (player.dead || chat->isInputActive()) return;
+
     if(button == GLFW_MOUSE_BUTTON_LEFT && !scene.inventoryOpen){
         if(action == GLFW_PRESS && isCursorLocked)
         {
-            world.BreakBlocks(camera.position, camera.Front);
+            // Players in front of the targeted block are hit first.
+            if (!game.attackPlayer()) world.BreakBlocks(camera.position, camera.Front);
+            scene.heldItem->swing();
         }
         else{
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
@@ -110,11 +134,15 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
     if(button == GLFW_MOUSE_BUTTON_RIGHT && !scene.inventoryOpen){
         if(action == GLFW_PRESS && isCursorLocked)
         {
-            world.PlaceBlocks(camera.position, camera.Front);
+            if (world.PlaceBlocks(camera.position, camera.Front)) scene.heldItem->swing();
         }
     }
 }
 void Input::scrollCallback(GLFWwindow *window, double xoffset, const double yoffset) const{
+    if (game.menu->isOpen()) {
+        game.menu->scroll(static_cast<float>(yoffset));
+        return;
+    }
     if(isCursorLocked) {
         if (yoffset > 0) {
             scene.player.toolbar->changeSlotNegative();
@@ -128,10 +156,43 @@ void Input::scrollCallback(GLFWwindow *window, double xoffset, const double yoff
 void Input::key_callback(GLFWwindow* window, const int key, int scancode, const int action, int mods)
 {
     auto* input = static_cast<Input*>(glfwGetWindowUserPointer(window));
+    if (input->game.menu->isOpen()) {
+        if (key == GLFW_KEY_F11 && action == GLFW_PRESS) gfx::toggleFullscreen(window);
+        else input->game.menu->pressKey(key, action, mods, glfwGetClipboardString(window));
+        return;
+    }
     input->processKey(key, action, window);
 
 }
+void Input::char_callback(GLFWwindow* window, const unsigned int codepoint) {
+    const auto* input = static_cast<Input*>(glfwGetWindowUserPointer(window));
+    if (input->game.menu->isOpen()) {
+        input->game.menu->typeCharacter(codepoint);
+        return;
+    }
+    // By character, because the key of '/' depends on the keyboard layout.
+    if (codepoint == '/' && !input->chat->isInputActive() && !input->scene.inventoryOpen) {
+        input->chat->openCommandInput();
+        return;
+    }
+    input->chat->handleCharInput(codepoint);
+}
 void Input::processKey(const int key, const int action, GLFWwindow* window) {
+    // While typing, keys go to the chat only.
+    if (chat->isInputActive()) {
+        chat->handleKeyInput(key, action);
+        return;
+    }
+    if (key == GLFW_KEY_T && action == GLFW_PRESS && !scene.inventoryOpen) {
+        chat->openInput();
+        return;
+    }
+
+    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && !scene.inventoryOpen && glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) != GLFW_PRESS) {
+        game.menu->open(Menu::Screen::Pause);
+        return;
+    }
+
     if (key == GLFW_KEY_SPACE && action == GLFW_PRESS) {
         const double currentTime = glfwGetTime();
         if(currentTime - lastPressTime <= timeFrame)
@@ -142,40 +203,22 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS && glfwGetKey(window, GLFW_KEY_LEFT_SHIFT))
         glfwSetWindowShouldClose(window, true);
 
-    if (glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS && !wireFrame)
+    if (key == GLFW_KEY_F2 && action == GLFW_PRESS)
     {
-        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        wireFrame = !wireFrame;
+        scene.toggleWireframe();
     }
-    else if(glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS && wireFrame){
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    if (key == GLFW_KEY_F3 && action == GLFW_PRESS)
+    {
+        scene.toggleStats();
     }
-    if (glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS && !fullscreen) {
-        // Get the primary monitor
-        GLFWmonitor* primaryMonitor = glfwGetPrimaryMonitor();
-
-        // Get the video mode of the primary monitor
-        const GLFWvidmode* mode = glfwGetVideoMode(primaryMonitor);
-
-        glfwGetWindowPos(window, &windowedXPos, &windowedYPos);
-        glfwGetWindowSize(window, &windowedWidth, &windowedHeight);
-
-
-        // Switch the window to fullscreen mode
-        glfwSetWindowMonitor(window, primaryMonitor, 0, 0, mode->width, mode->height, mode->refreshRate);
-        glfwSwapInterval(0);
-        int width, height;
-        glfwGetFramebufferSize(window, &width, &height);
-        glViewport(0, 0, width, height);
-        fullscreen = true;
+    if (key == GLFW_KEY_F6 && action == GLFW_PRESS)
+    {
+        scene.cycleRenderMode();
     }
-    else if(glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS && fullscreen){
-        // Switch back to windowed mode
-        glfwSetWindowMonitor(window, nullptr, windowedXPos, windowedYPos, windowedWidth, windowedHeight, 0);
-
-        // Restore V-Sync (optional)
-        //glfwSwapInterval(1);
-
-        fullscreen = false;
+    if (key == GLFW_KEY_F11 && action == GLFW_PRESS)
+    {
+        gfx::toggleFullscreen(window);
     }
     if (glfwGetKey(window, GLFW_KEY_F4) == GLFW_PRESS) {
         std::cout<<"Flying: "<<player.isFlying<<"\n";
@@ -231,14 +274,12 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
         if(World::viewDistance >= 8){
             World::viewDistance = 2;
             world.UpdateViewDistance(player.chunkPosition);
-            scene.loadShader(*scene.shader, World::viewDistance);
-            scene.loadShader(*scene.transparentShader, World::viewDistance);
+            scene.updateViewDistance(World::viewDistance);
         }
         else {
             World::viewDistance += 2;
             world.UpdateViewDistance(player.chunkPosition);
-            scene.loadShader(*scene.shader, World::viewDistance);
-            scene.loadShader(*scene.transparentShader, World::viewDistance);
+            scene.updateViewDistance(World::viewDistance);
         }
 
     }
@@ -268,8 +309,9 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
         }
     }
 }
-void Input::processInput(GLFWwindow* window, bool* wireframe, bool* keyProccessed, bool* _isFullscreen, Player& player, World& world, const float& deltaTime, SceneRenderer& scene)
+void Input::processInput(GLFWwindow* window, bool* wireframe, bool* keyProccessed, bool* _isFullscreen, Player& player, World& world, const float& deltaTime, SceneRenderer& scene, const Chat* chat)
 {
+    if (player.dead || chat->isInputActive()) return;
 
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
         player.ProcessKeyboardMovement(FORWARD, deltaTime);

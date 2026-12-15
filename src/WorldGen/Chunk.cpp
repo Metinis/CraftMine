@@ -2,7 +2,11 @@
 #include "World.h"
 #include "ChunkGeneration.h"
 #include "ChunkMeshGeneration.h"
+#include "Render/Backend.h"
 
+
+// Region files are shared by many chunks and written by several threads.
+static std::mutex regionFileMutex;
 
 Chunk::Chunk(const glm::ivec2 Position, World& _world) : world(_world)
 {
@@ -19,7 +23,7 @@ unsigned char Chunk::GetBlockID(const glm::ivec3 pos) const
 }
 
 
-void Chunk::SetBlock(const glm::ivec3 pos, const unsigned char id)
+void Chunk::SetBlock(const glm::ivec3 pos, const unsigned char id, const bool save)
 {
     {
         std::lock_guard<std::mutex> lock(chunkBlockMutex);
@@ -30,7 +34,7 @@ void Chunk::SetBlock(const glm::ivec3 pos, const unsigned char id)
         }
     }
 
-    saveData();
+    if (save) saveData();
 }
 
 void Chunk::GenBlocks()
@@ -59,121 +63,12 @@ void Chunk::ClearVertexData()
     chunkData.nonSolidIndexCount = 0;
     chunkData.nonSolidBrightnessFloats.clear();
     chunkData.nonSolidNormals.clear();
+    chunkData.lights.clear();
 
     generatedBuffData = false;
 }
 
 
-bool Chunk::compareDistanceToPlayer(const ChunkDataPair& pair1, const ChunkDataPair& pair2, glm::vec3 playerPos) {
-    // Calculate the center of each quad and compare distances
-    const auto center1 = (glm::vec3(((pair1.vertices[0]) + (pair1.vertices[1]) + (pair1.vertices[2]) + (pair1.vertices[3]))));
-    const auto center2 = (glm::vec3(((pair2.vertices[0]) + (pair2.vertices[1]) + (pair2.vertices[2]) + (pair2.vertices[3]))));
-
-    return glm::distance(playerPos, center1) > glm::distance((playerPos), center2);
-}
-struct Chunk::CompareFaces{
-
-    glm::vec3 playerPos;
-
-    bool operator()(const ChunkDataPair &pair1, const ChunkDataPair &pair2) const{
-
-        const auto center1 = glm::vec3((pair1.vertices[0]) + (pair1.vertices[1]) + (pair1.vertices[2]) + (pair1.vertices[3]))/4.0f;
-        const auto center2 = glm::vec3((pair2.vertices[0]) + (pair2.vertices[1]) + (pair2.vertices[2]) + (pair2.vertices[3]))/4.0f;
-
-        const double squaredDistance1 = glm::distance((playerPos), (center1));
-        const double squaredDistance2 = glm::distance((playerPos), (center2));
-        return squaredDistance1 > squaredDistance2;
-
-    }
-};
-
-void Chunk::sortTransparentMeshData() {
-    std::lock_guard<std::mutex> lock(chunkMeshMutex);
-    if(!inThread && !toBeDeleted) {
-        // Sort transparent mesh data based on distance to player
-        CompareFaces compareFaces{};
-        const glm::vec3 cameraPos = world.camera.position;
-        compareFaces.playerPos = cameraPos;
-        std::vector<ChunkDataPair> combinedData;
-        int k = 0;
-        for (int i = 0; i < chunkData.nonSolidVerts.size(); i += 4) {
-            ChunkDataPair pair{};
-            for (int j = 0; j < 4; j++) {
-                pair.vertices[j] = chunkData.nonSolidVerts[i + j];
-                pair.normals[j] = chunkData.nonSolidNormals[i + j];
-                pair.brightnessFloats[j] = chunkData.nonSolidBrightnessFloats[i + j];
-                pair.uvs[j] = chunkData.nonSolidUVs[i + j];
-            }
-            for (int j = 0; j < 6; j++) {
-                pair.indices[j] = chunkData.nonSolidIndices[k + j];
-            }
-            combinedData.push_back(pair);
-            k += 6;
-        }
-        std::sort(combinedData.begin(), combinedData.end(), compareFaces);
-
-        chunkData.nonSolidVerts.clear();
-        chunkData.nonSolidUVs.clear();
-        chunkData.nonSolidBrightnessFloats.clear();
-        chunkData.nonSolidIndices.clear();
-        chunkData.nonSolidNormals.clear();
-
-        for (auto & i : combinedData) {
-            for (int j = 0; j < 4; j++) {
-
-                chunkData.nonSolidVerts.push_back(i.vertices[j]);
-                chunkData.nonSolidNormals.push_back(i.normals[j]);
-                chunkData.nonSolidUVs.push_back(i.uvs[j]);
-                chunkData.nonSolidBrightnessFloats.push_back(i.brightnessFloats[j]);
-            }
-        }
-        chunkData.nonSolidIndexCount = 0;
-        ChunkMeshGeneration::AddIndices(static_cast<int>(combinedData.size()), chunkData.nonSolidIndices,
-                                        chunkData.nonSolidIndexCount);
-    }
-}
-void Chunk::sortTransparentMeshData(glm::vec3 position) {
-    std::lock_guard<std::mutex> lock(chunkMeshMutex);
-    // Sort transparent mesh data based on distance to player
-    CompareFaces compareFaces{};
-    compareFaces.playerPos = position;
-    std::vector<ChunkDataPair> combinedData;
-    int k = 0;
-    for (int i = 0; i < chunkData.nonSolidVerts.size(); i += 4) {
-        ChunkDataPair pair{};
-        for (int j = 0; j < 4; j++) {
-            pair.vertices[j] = chunkData.nonSolidVerts[i + j];
-            pair.normals[j] = chunkData.nonSolidNormals[i + j];
-            pair.brightnessFloats[j] = chunkData.nonSolidBrightnessFloats[i+j];
-            pair.uvs[j] = chunkData.nonSolidUVs[i + j];
-        }
-        for(int j = 0; j < 6; j++)
-        {
-            pair.indices[j] = chunkData.nonSolidIndices[k + j];
-        }
-        combinedData.push_back(pair);
-        k+=6;
-    }
-    std::sort(combinedData.begin(), combinedData.end(), compareFaces);
-
-    chunkData.nonSolidVerts.clear();
-    chunkData.nonSolidUVs.clear();
-    chunkData.nonSolidBrightnessFloats.clear();
-    chunkData.nonSolidIndices.clear();
-    chunkData.nonSolidNormals.clear();
-
-    for (auto & i : combinedData) {
-        for (int j = 0; j < 4; j++) {
-
-            chunkData.nonSolidVerts.push_back(i.vertices[j]);
-            chunkData.nonSolidNormals.push_back(i.normals[j]);
-            chunkData.nonSolidUVs.push_back(i.uvs[j]);
-            chunkData.nonSolidBrightnessFloats.push_back(i.brightnessFloats[j]);
-        }
-    }
-    chunkData.nonSolidIndexCount = 0;
-    ChunkMeshGeneration::AddIndices(static_cast<int>(combinedData.size()), chunkData.nonSolidIndices, chunkData.nonSolidIndexCount);
-}
 void Chunk::LoadBufferData()
 {
 
@@ -191,10 +86,16 @@ void Chunk::LoadBufferData()
 
     if(mesh != nullptr && !inThread && transparentMesh != nullptr)
     {
-        mesh->setData(chunkData.chunkVerts, chunkData.chunkNormals, chunkData.chunkUVs, chunkData.chunkIndices, chunkData.chunkBrightnessFloats);
-        mesh->loadData(*world.scene.geometryShader);
-        transparentMesh->setData(chunkData.nonSolidVerts, chunkData.nonSolidNormals, chunkData.nonSolidUVs, chunkData.nonSolidIndices, chunkData.nonSolidBrightnessFloats);
-        transparentMesh->loadData(*world.scene.geometryShader);
+        mesh->loadData(chunkData.chunkVerts, chunkData.chunkNormals, chunkData.chunkUVs, chunkData.chunkIndices, chunkData.chunkBrightnessFloats, false);
+        transparentMesh->loadData(chunkData.nonSolidVerts, chunkData.nonSolidNormals, chunkData.nonSolidUVs, chunkData.nonSolidIndices, chunkData.nonSolidBrightnessFloats, true);
+    }
+    {
+        std::lock_guard<std::mutex> blockLock(chunkBlockMutex);
+        gfx::backend().setChunkBlocks(chunkPosition, blockIDs);
+    }
+    if (lights != chunkData.lights) {
+        lights = chunkData.lights;
+        ++world.lightsVersion;
     }
     generatedBuffData = true;
 }
@@ -203,6 +104,7 @@ void Chunk::LoadChunkData() {
     std::lock_guard<std::mutex> lock(chunkMeshMutex);
     ClearVertexData();
     ChunkMeshGeneration::GenFaces(*this);
+    ChunkMeshGeneration::FindLights(*this);
     ChunkMeshGeneration::UpdateNeighbours(*this);
 }
 
@@ -245,6 +147,7 @@ int Chunk::getChunkOffset(const int chunkX, const int chunkY) {
 }
 
 void Chunk::saveData() {
+    if (!world.savingEnabled) return;
     std::lock_guard<std::mutex> lock(chunkBlockMutex);
     if (generatedBlockData) {
         uLongf compressedSize = compressBound(sizeof(blockIDs));
@@ -260,6 +163,7 @@ void Chunk::saveData() {
         const int regionY = chunkPosition.y / CHUNKS_PER_REGION;
         const std::string filename = getRegionFilename(regionX, regionY);
 
+        std::lock_guard<std::mutex> fileLock(regionFileMutex);
         std::ofstream outfile(filename, std::ios::binary | std::ios::in | std::ios::out);
         if (!outfile) {
             // If the file doesn't exist, create it
@@ -287,6 +191,7 @@ bool Chunk::loadData() {
     const int regionY = chunkPosition.y / CHUNKS_PER_REGION;
     const std::string filename = getRegionFilename(regionX, regionY);
 
+    std::lock_guard<std::mutex> fileLock(regionFileMutex);
     std::ifstream infile(filename, std::ios::binary);
     if (!infile) {
         return false;
@@ -313,20 +218,21 @@ bool Chunk::loadData() {
 
     return true;
 }
-// Calculate min and max bounds of the chunk in world space
+// World space bounds of everything the chunk can draw. Blocks are centered on integer
+// coordinates (+-0.5) and water surfaces move with the waves, hence the 1 block margin.
 glm::vec3 Chunk::getChunkMinBounds() const {
     return {
-        chunkPosition.x * Chunk::SIZE,
-        0,
-        chunkPosition.y * Chunk::SIZE
+        chunkPosition.x * Chunk::SIZE - 1,
+        -1,
+        chunkPosition.y * Chunk::SIZE - 1
     };
 
 }
 
 glm::vec3 Chunk::getChunkMaxBounds() const {
     return {
-        chunkPosition.x * Chunk::SIZE + Chunk::SIZE,
-        Chunk::HEIGHT,
-        chunkPosition.y * Chunk::SIZE + Chunk::SIZE
+        chunkPosition.x * Chunk::SIZE + Chunk::SIZE + 1,
+        Chunk::HEIGHT + 1,
+        chunkPosition.y * Chunk::SIZE + Chunk::SIZE + 1
     };
 }

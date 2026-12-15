@@ -1,0 +1,63 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// 256 point inverse FFT of one row, or with COLUMNS of one column, per workgroup: 4 radix-4
+// Stockham passes, 64 invocations with one butterfly each per pass.
+#define CM_GLSL
+#include "ShaderTypes.h"
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer SpectrumBlock { vec4 data[]; };
+#ifdef COLUMNS
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2DArray result;
+layout(push_constant) uniform Push { WaveParams params; };
+#endif
+const float PI = 3.14159265f;
+const uint N = uint(WAVE_SIZE);
+const uint THREADS = N / 4u;
+shared vec4 line[2][WAVE_SIZE];
+
+vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+vec4 twiddle(vec4 v, float angle) {
+    vec2 w = vec2(cos(angle), sin(angle));
+    return vec4(cmul(v.xy, w), cmul(v.zw, w));
+}
+
+uint place(uint i) {
+#ifdef COLUMNS
+    return i * N + gl_WorkGroupID.x;
+#else
+    return gl_WorkGroupID.x * N + i;
+#endif
+}
+
+void main() {
+    uint j = gl_LocalInvocationID.x;
+    for (uint i = j; i < N; i += THREADS) line[0][i] = data[place(i)];
+    barrier();
+    uint source = 0u;
+    for (uint span = 1u; span < N; span *= 4u) {
+        uint offset = j % span;
+        float angle = 2.0f * PI * float(offset) / float(span * 4u);
+        vec4 v0 = line[source][j];
+        vec4 v1 = twiddle(line[source][j + THREADS], angle);
+        vec4 v2 = twiddle(line[source][j + THREADS * 2u], angle * 2.0f);
+        vec4 v3 = twiddle(line[source][j + THREADS * 3u], angle * 3.0f);
+        vec4 s02 = v0 + v2, d02 = v0 - v2, s13 = v1 + v3, d13 = v1 - v3;
+        vec4 id13 = vec4(-d13.y, d13.x, -d13.w, d13.z); // i * d13
+        uint target = (j - offset) * 4u + offset;
+        line[1u - source][target] = s02 + s13;
+        line[1u - source][target + span] = d02 + id13;
+        line[1u - source][target + span * 2u] = s02 - s13;
+        line[1u - source][target + span * 3u] = d02 - id13;
+        barrier();
+        source = 1u - source;
+    }
+    // After four passes the result is in line[0].
+    for (uint i = j; i < N; i += THREADS) {
+#ifdef COLUMNS
+        imageStore(result, ivec3(gl_WorkGroupID.x, i, params.layer), vec4(line[0][i].xyz, 0.0f)); // height, slope x, slope z
+#else
+        data[place(i)] = line[0][i];
+#endif
+    }
+}

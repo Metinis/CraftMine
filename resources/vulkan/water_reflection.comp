@@ -1,0 +1,75 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Half resolution: traces one reflection ray per 2x2 pixel block of the nearest water.
+// rgb = reflected color, a = distance to the camera (0 = no visible water surface).
+layout(local_size_x = 8, local_size_y = 8) in;
+#define SKY_BINDING 7
+#define LIGHTS_BINDING 8
+#define WAVES_BINDING 9
+#include "common.glsl"
+#include "trace.glsl"
+#include "lights.glsl"
+#include "waves.glsl"
+layout(set = 0, binding = 10) uniform sampler2D waterSurface;
+layout(set = 0, binding = 11) uniform sampler2D gDistance;  // nearest
+layout(set = 0, binding = 12) uniform sampler2D blockLight; // nearest
+layout(set = 0, binding = 13, rgba16f) uniform writeonly image2D result;
+
+vec3 shadeHit(BlockHit hit, vec3 origin, vec3 dir, float skyLight) {
+    if (!hit.hit) return skyWithSun(dir);
+    vec3 albedo = hitAlbedo(hit) * hitBrightness(hit);
+    vec3 n = hit.normal;
+    if (dot(n, dir) > 0.0f) n = -n;
+    vec3 p = origin + dir * hit.distance;
+    vec3 diff = directLight(n);
+    float visible = 1.0f;
+    // Distant reflection hits skip the extra shadow ray.
+    if (any(greaterThan(diff, vec3(0.0f))) && hit.distance < 64.0f && occluded(offsetOrigin(p, n), frame.lightDir.xyz, 1000.0f)) {
+        visible = 0.0f;
+    }
+    vec3 color = combineLight(frame.ambientLight.rgb * skyLight + visible * diff, blockLightUnshadowed(p, n)) * albedo;
+    if ((materials[hit.tile] & MAT_EMISSIVE) != 0u) color = albedo;
+    return mix(color, skyColor(dir), fogFactor(length(p - frame.cameraPos.xyz)));
+}
+
+// The water plane at height `y` as seen through a pixel.
+vec2 planePosition(vec2 pixel, vec2 size, float y) {
+    vec3 dir = cameraRayDirection(pixel, size);
+    float t = (y - frame.cameraPos.y) / (abs(dir.y) < 1e-5f ? -1e-5f : dir.y);
+    return frame.cameraPos.xz + dir.xz * clamp(t, 0.0f, 2.0f * frame.fogEnd);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    vec2 size = vec2(frame.width, frame.height);
+    if (any(greaterThanEqual(gid, ivec2(size)))) return;
+    vec2 surface = texelFetch(waterSurface, gid, 0).rg;
+    vec2 center = (vec2(gid) + 0.5f) / size;
+    float solid = textureLod(gDistance, center, 0.0f).r;
+    // Only tops reflect. Hidden behind solid geometry (with some slack, as the full resolution edge may differ)?
+    if (surface.r <= 0.0f || surface.r >= frame.fogEnd || surface.g != 2.0f ||
+        (solid > 0.0f && surface.r > solid * 1.02f + 0.5f)) {
+        imageStore(result, gid, vec4(0.0f));
+        return;
+    }
+    vec3 viewDir = cameraRayDirection(vec2(gid) + 0.5f, size);
+    vec3 surfacePos = frame.cameraPos.xyz + viewDir * surface.r;
+
+    // Another spot inside the pixel each frame, averaged by water_resolve.
+    vec2 pixel = vec2(gid) + 0.5f;
+    vec2 dx = planePosition(pixel + vec2(1.0f, 0.0f), size, surfacePos.y) - surfacePos.xz;
+    vec2 dy = planePosition(pixel + vec2(0.0f, 1.0f), size, surfacePos.y) - surfacePos.xz;
+    vec3 pos = surfacePos;
+    pos.xz += dx * frame.jitter.x + dy * frame.jitter.y;
+    // The bias smooths distant waves: with one ray per pixel, finer detail turns to grain.
+    const float bias = 1.41421356f; // 2^0.5
+    vec2 slope = textureGrad(waves, vec3(pos.xz / WAVE_PATCH_LARGE, 0.0f), dx * bias / WAVE_PATCH_LARGE, dy * bias / WAVE_PATCH_LARGE).yz +
+                 textureGrad(waves, vec3(pos.xz / WAVE_PATCH_SMALL, 1.0f), dx * bias / WAVE_PATCH_SMALL, dy * bias / WAVE_PATCH_SMALL).yz;
+
+    vec3 dir = waterReflectionDir(viewDir, waveNormal(slope));
+    vec3 origin = offsetOrigin(pos, vec3(0.0f, 1.0f, 0.0f));
+    // The reflected surroundings are as bright as the bottom of the water here.
+    float skyLight = skyAmbient(textureLod(blockLight, center, 0.0f).a);
+    BlockHit hit = traceBlocks(origin, dir, 512.0f, false);
+    imageStore(result, gid, vec4(shadeHit(hit, origin, dir, skyLight), surface.r));
+}

@@ -1,0 +1,36 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// FFT water waves, see resources/metal/Waves.metal for how they work.
+// Advances the start spectrum (built once on the CPU) to the current time.
+layout(local_size_x = 8, local_size_y = 8) in;
+#define CM_GLSL
+#include "ShaderTypes.h"
+layout(std430, set = 0, binding = 0) readonly buffer StartBlock { vec2 h0[]; }; // all layers
+layout(std430, set = 0, binding = 1) writeonly buffer SpectrumBlock { vec4 spectrum[]; };
+layout(push_constant) uniform Push { WaveParams params; };
+const float PI = 3.14159265f;
+
+vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+void main() {
+    uvec2 gid = gl_GlobalInvocationID.xy;
+    const uint N = uint(WAVE_SIZE);
+    ivec2 m = ivec2(gid) - WAVE_SIZE * ivec2(greaterThanEqual(gid, uvec2(N / 2u)));
+    vec2 k = 2.0f * PI * vec2(m) / params.patchSize;
+
+    // Deep water: long waves travel faster. Every wave makes a whole number of cycles in
+    // WAVE_PERIOD seconds, so only the fraction of a cycle matters and the phase stays precise.
+    float cycles = round(sqrt(9.81f * length(k)) * WAVE_PERIOD / (2.0f * PI));
+    float phase = 2.0f * PI * fract(cycles * (params.time / WAVE_PERIOD));
+    vec2 rotation = vec2(cos(phase), sin(phase));
+
+    uvec2 mirrored = (N - gid) % N; // index of -k
+    uint first = params.layer * N * N;
+    vec2 a = h0[first + gid.y * N + gid.x];
+    vec2 b = h0[first + mirrored.y * N + mirrored.x];
+    // Minus: waves travel along +k. The conjugate term makes the result real.
+    vec2 h = cmul(a, vec2(rotation.x, -rotation.y)) + cmul(vec2(b.x, -b.y), rotation);
+
+    // slope = i k h, so height + i * slopeX = h - kx h.
+    spectrum[gid.y * N + gid.x] = vec4(h * (1.0f - k.x), vec2(-h.y, h.x) * k.y);
+}

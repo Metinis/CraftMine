@@ -6,10 +6,11 @@
 #define CRAFTMINE_TOOLBAR_H
 
 
-#include "Graphics/Shader.h"
-#include "Graphics/VBO.h"
-#include "Graphics/VAO.h"
-#include "Graphics/IBO.h"
+#include <cstdint>
+#include <vector>
+#include <glm/glm.hpp>
+#include "Render/Gfx.h"
+#include "Graphics/Texture.h"
 
 class Toolbar {
 private:
@@ -30,25 +31,20 @@ private:
     // Y coordinate for the bottom of the toolbar
     const float toolbarBottomY = -0.95f;
 
-    VAO* ToolBarVAO = nullptr;
-    VBO* ToolBarVBO = nullptr;
-    VBO* textureVBO = nullptr;
+    gfx::Buffer toolbarPositions;
+    gfx::Buffer toolbarUVs;
 
-    VAO* slotVAO = nullptr;
-    VBO* slotVBO = nullptr;
-    VBO* slotTextureVBO = nullptr;
+    gfx::Buffer slotPositions;
+    gfx::Buffer slotUVs;
 
-    VAO* itemVAO = nullptr;
-    VBO* itemVBO = nullptr;
-    VBO* itemUVVBO = nullptr;
-    VBO* itemBrightnessVBO = nullptr;
-    IBO* itemIBO = nullptr;
+    gfx::Buffer itemPositions;
+    gfx::Buffer itemUVs;
+    gfx::Buffer itemBrightnessBuffer;
+    gfx::Buffer itemIndices;
 
-    std::vector<GLuint> indices; //used for rendering blocks
+    std::vector<uint32_t> indices; //used for rendering blocks
     int indexCount = 0;
 
-    Shader* shader = nullptr;
-    Shader* itemShader = nullptr;
 
     std::vector<glm::vec2> vertices;
     std::vector<glm::vec2> UVCoords;
@@ -68,15 +64,15 @@ public:
 
     int slot;
     Toolbar();
-    void renderToolbar() const;
+    void renderToolbar(const Texture& guiTexture) const;
     void changeSlot(int currentSlot);
     void changeSlotPositive();
     void changeSlotNegative();
     unsigned char getID(unsigned char _slot) const;
     void setID(unsigned char id, unsigned char _slot);
-    void renderItems() const;
+    void renderItems(const Texture& terrainTexture) const;
 
-    void renderSlot() const;
+    void renderSlot(const Texture& guiTexture) const;
 
     void deleteItemBuffers();
 

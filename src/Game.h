@@ -6,8 +6,7 @@
 #define CRAFTMINE_GAME_H
 #pragma once
 
-#include<glad/glad.h>
-#include<glfw/include/GLFW/glfw3.h>
+#include <GLFW/glfw3.h>
 #include <vector>
 
 #include "Input/Camera.h"
@@ -16,9 +15,18 @@
 #include "Player/Crosshair.h"
 #include "Input/Input.h"
 #include "Player/Player.h"
-#include "Graphics/ScreenQuad.h"
 #include "SceneRenderer.h"
-#include "Network/NetworkClient.h"
+#include "Network/Connection.h"
+#include "Network/HostServer.h"
+#include "Network/SteamNetwork.h"
+#include "Menu/Menu.h"
+#include "Player/RemotePlayer.h"
+#include "Player/Chat.h"
+#include "WorldGen/DayCycle.h"
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
 
 class SceneRenderer;
 
@@ -26,24 +34,95 @@ class Input;
 
 class Game {
 public:
-    Game();
+    struct LaunchOptions {
+        std::string playerName;          // empty: from the menu's settings or Steam
+        std::string server;              // join at once
+        uint64_t steamLobby = 0;         // join at once (invite accepted while the game was closed)
+        bool singleplayer = false;       // start at once
+        bool host = false;               // start at once, open to the local network
+        std::optional<float> startTime;
+        bool freezeTime = false;
+    };
+    explicit Game(const LaunchOptions& options);
 
     void run();
+
+    // --- Sessions (used by the menu) ---
+    struct HostOptions {
+        bool steam = false;
+        bool friendsCanJoin = true; // otherwise only invited ones
+        bool lan = false;
+    };
+    void startSingleplayer();
+    void startHosting(const HostOptions& options); // also while already playing in the own world
+    void joinAddress(const std::string& address);  // host or host:port
+    void joinLobby(uint64_t lobby);
+    // Ends the session, or the attempt to join one. With a reason the menu shows it.
+    void returnToMenu(const std::string& reason = "");
+    void quit();
+
+    bool isPlaying() const { return state == State::Playing; }
+    bool isGuest() const { return isPlaying() && connection != nullptr; }
+    bool isOpenToLan() const { return lanOpen; }
+    // Frees the mouse for the menu, or captures it for the game.
+    void updateCursor();
+
+    std::unique_ptr<SteamNetwork> steam;
+    std::unique_ptr<Menu> menu;
 
     float deltaTime = 0;
     Player* player;
     Camera* camera;
     World* world;
-    Input* mouseInput;
+    Input* mouseInput = nullptr;
     SceneRenderer* scene;
-    NetworkClient* network;
-    bool multiplayerMode;
+    Chat* chat;
+    DayCycle dayCycle; // guests follow their host; craftmine-server doesn't know the time
     static int currentWidth;
     static int currentHeight;
 
     void processNetworkPackets();
+
+    std::unordered_map<uint32_t, RemotePlayer> remotePlayers;
+
+    // Attacks the player under the crosshair. Returns false if there is none, or a block is in front.
+    bool attackPlayer();
 private:
     GLFWwindow* window;
+
+    LaunchOptions options;
+    enum class State { Menu, Connecting, Playing } state = State::Menu;
+
+    // Multiplayer: a guest has a connection, a host has the server.
+    std::unique_ptr<Connection> connection;
+    std::unique_ptr<HostServer> hostServer;
+    bool helloSent = false;
+    bool lanOpen = false;
+    SteamNetwork::Hosting lastHosting = SteamNetwork::Hosting::Off;
+    bool timeFromHost = false;
+    double connectTime = 0.0; // when the attempt started, then when the game was joined
+    float timeSendTimer = 0.0f;
+
+    std::string username;
+    uint32_t localPlayerId = 0;
+    bool spawnChunkReady = false;   // physics wait until there is ground to stand on
+    float positionSendTimer = 0.0f;
+    float chunkRetryTimer = 0.0f;
+    float attackCooldownTimer = 0.0f;
+    Connection* multiplayerLink() const; // null in singleplayer
+    void connect(std::unique_ptr<Connection> newConnection);
+    void updateConnecting();
+    void updateHosting();
+    void endSession();
+    void openLocalWorld();
+    void beginPlaying();
+    void resetPlayer();
+    void updatePlayerName();
+    void updateMultiplayer();
+    void updateChat();
+    void updateDayCycle();
+    std::string playerName(uint32_t id) const;
+
     glm::ivec2 lastChunkPos{};
     glm::ivec2 newChunkPos{};
     bool wireframe;
@@ -51,7 +130,7 @@ private:
     bool isFullscreen;
     float lastFrame = 0;
     int updateingInt;
-    float tickSpeed = 0.005f;
+    float timeSaveTimer = 0.0f;
     float currentTime = 0.0f; // Current time in seconds
     double accumulator = 0.0;
     float timeStep = 1.0 / 60; // Fixed time step

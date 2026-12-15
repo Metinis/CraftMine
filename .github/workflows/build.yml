@@ -1,0 +1,55 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ glslang-tools xvfb mesa-vulkan-drivers vulkan-validationlayers \
+            libwayland-dev wayland-protocols libxkbcommon-dev xorg-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCRAFTMINE_TESTS=ON
+          cmake --build build -j $(nproc) --target CraftMine OctreeTest
+      - name: Test the octree
+        run: cd build && ./OctreeTest
+      - name: Render a world (software Vulkan driver)
+        run: |
+          mkdir -p save/chunkData && cd build
+          CRAFTMINE_WINDOWED=1 CRAFTMINE_VALIDATE=1 CRAFTMINE_SCREENSHOT=screenshot.png CRAFTMINE_SCREENSHOT_FRAME=150 \
+            timeout 300 xvfb-run -a -s "-screen 0 960x540x24" ./CraftMine --time=noon --freeze-time > log.txt 2>&1 &
+          for i in $(seq 290); do [ -s screenshot.png ] && break; sleep 1; done
+          sleep 2; cat log.txt
+          test -s screenshot.png
+          ! grep -q "VUID" log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-screenshot
+          path: build/screenshot.png
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -A x64 -DCRAFTMINE_TESTS=ON
+          cmake --build build --config RelWithDebInfo --parallel --target CraftMine OctreeTest
+      - name: Test the octree
+        run: cd build; ./OctreeTest.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: |
+            build/CraftMine.exe
+            build/steam_api64.dll
+            build/shaders

@@ -16,7 +16,8 @@ private:
     static void IntegrateFace(FaceData faceData, bool isSolid, Chunk& chunk);
     static void UpdateSide(CraftMine::Faces face, Chunk& chunk);
 public:
-    static void AddIndices(int amtFaces, std::vector<GLuint> &indices, GLsizei &_indexCount);
+    static void AddIndices(int amtFaces, std::vector<uint32_t> &indices, int &_indexCount);
+    static void FindLights(Chunk& chunk);
     static void GenFaces(Chunk& chunk);
     static void UpdateNeighbours(Chunk& chunk);
 

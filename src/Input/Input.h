@@ -5,7 +5,7 @@
 #include "Camera.h"
 #include "WorldGen/Chunk.h"
 #include "WorldGen/World.h"
-#include"glfw/include/GLFW/glfw3.h"
+#include <GLFW/glfw3.h>
 #include "Game.h"
 
 #ifndef CRAFTMINE_MOUSEINPUT_H
@@ -15,6 +15,7 @@ class GLFWwindow;
 class World;
 class SceneRenderer;
 class Game;
+class Chat;
 
 class Input {
 private:
@@ -28,11 +29,7 @@ private:
     float lastY;
     bool firstMouse;
     bool wireFrame = false;
-    bool fullscreen = false;
     bool isCursorLocked = true;
-
-    int windowedXPos{}, windowedYPos{};
-    int windowedWidth{}, windowedHeight{};
 
     double lastPressTime = 0; //used for jumping
     float timeFrame = 0.25f; //used for jumping
@@ -42,6 +39,9 @@ private:
 public:
 
     Input(Camera &_camera, World &_world, SceneRenderer &_scene, Player &_player, Game &_game);
+
+    // Captures the mouse for looking around, or frees it.
+    void captureCursor(GLFWwindow* window, bool capture);
 
     void processMouse(GLFWwindow *window, double xposIn, double yposIn);
 
@@ -59,8 +59,12 @@ public:
 
     static void key_callback(GLFWwindow *window, int key, int scancode, int action, int mods);
 
+    static void char_callback(GLFWwindow* window, unsigned int codepoint);
+
+    Chat* chat = nullptr;
+
     static void processInput(GLFWwindow *window, bool *wireframe, bool *keyProccessed, bool *_isFullscreen, Player &player,
-                             World &world, const float &deltaTime, SceneRenderer &scene);
+                             World &world, const float &deltaTime, SceneRenderer &scene, const Chat* chat);
 };
 
 #endif //CRAFTMINE_MOUSEINPUT_H

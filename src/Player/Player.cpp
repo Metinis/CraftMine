@@ -12,12 +12,13 @@ Player::Player(){
     if (loadPlayerPosFromFile()) {
         toolbar->loadItemsRendering();
     }
+    setBlockID(toolbar->getID(toolbar->slot));
 
     inventory = new Inventory(*toolbar);
 }
 void Player::Update(const float deltaTime){
 
-    savePosToFile();
+    if (world->savingEnabled) savePosToFile();
     checkIfSwimming(glm::round(position));
 
     lastPosition = position;
@@ -54,7 +55,9 @@ void Player::updateShifting() {
 }
 void Player::checkIfSwimming(const glm::ivec3 pos){
     const glm::vec3 posInChunk = positionInChunk();
-    const unsigned char playerBlockID = world->GetChunk(chunkPosition.x, chunkPosition.y)->GetBlockID(glm::round(glm::vec3(posInChunk.x, pos.y - 1, posInChunk.z)));
+    const Chunk* chunk = world->GetChunk(chunkPosition.x, chunkPosition.y);
+    if (chunk == nullptr || !chunk->generatedBlockData) return;
+    const unsigned char playerBlockID = chunk->GetBlockID(glm::round(glm::vec3(posInChunk.x, pos.y - 1, posInChunk.z)));
     if(playerBlockID == 5 || playerBlockID == 67){ //water or lava, TODO change to block id map to be clearer
         isSwimming = true;
         if(!isFlying)

@@ -1,14 +1,15 @@
 #pragma once
-#include"Graphics/Shader.h"
+#include <glm/glm.hpp>
 #include<glm/vec3.hpp>
 #include"Input/Camera.h"
 #include "SceneRenderer.h"
+#include "Render/Backend.h"
 #include <thread>
 #include <cmath>
 #include "Frustum.h"
 #include "WorldThreading.h"
 
-class NetworkClient;
+class Connection;
 
 class Player;
 
@@ -50,8 +51,26 @@ public:
 	static constexpr int SIZE = 1000;
 	static int viewDistance;
 
-	bool multiplayerMode = false;
-	NetworkClient* networkClient = nullptr;
+	// Joined someone else's world: chunks come from the server.
+	bool remoteWorld = false;
+	// Gets the edits of this player. Set in every multiplayer game, also when hosting.
+	Connection* connection = nullptr;
+
+	uint64_t lightsVersion = 1; // changes with the light sources of the loaded chunks
+	std::vector<LightSource> collectLights() const;
+	mutable double lastEditTime = -1e9; // last block placed or broken by a player (glfwGetTime)
+
+	// Only while playing in the own world: a server's world must not overwrite it.
+	bool savingEnabled = false;
+
+	// Asks the server (again) for chunks in view that haven't arrived. It drops chunks when busy.
+	void requestMissingChunks() const;
+
+	// Sessions: the own world (singleplayer or hosting), or the one of a server.
+	void openLocal();
+	void joinServer(Connection* server);
+	// Saves if it is the own world, then unloads everything.
+	void close();
 
 	void receiveServerChunk(int cx, int cz, const std::vector<uint8_t>& compressedData);
 
@@ -76,27 +95,37 @@ public:
 
     bool RaycastBlockPos(const glm::vec3& rayOrigin, const glm::vec3& rayDirection, glm::ivec3& result, Chunk*& currentChunk, glm::ivec3& lastEmptyPos) const;
 
-    void PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
+    // Returns true if a block was placed.
+    bool PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
 
-    void BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
+    // Returns true if a block was broken.
+    bool BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const;
 
-    void renderChunksToNormalShaders() const;
+    // Sends a local edit to the server / applies one made by another player.
+    void sendBlockChange(const Chunk& chunk, glm::ivec3 localPos, uint8_t blockID) const;
+    void applyServerBlockChange(glm::ivec3 pos, unsigned char blockID) const;
 
-    void renderSolidMeshes(Shader& shader) const;
+    void renderMeshes(gfx::ChunkLayer layer) const;
+    bool isWaterVisible() const;
 
-    void renderTransparentMeshes(Shader& shader) const;
+    // Whether no solid block lies between the position and the sun.
+    bool isSunlit(glm::vec3 position, const glm::vec3& sunDirection) const;
+    // Fraction of directions in which the sky is visible.
+    float skyVisibility(const glm::vec3& position) const;
+    // Whether no solid block lies between two points (the blocks containing them are ignored).
+    bool isVisible(const glm::vec3& from, const glm::vec3& to) const;
+
+    // Inside the view frustum and not completely hidden by fog.
+    bool isChunkVisible(const Chunk& chunk) const;
+
+	// Looks again for blocks that trees of other chunks put into this one.
+	void applyPendingBlocks(glm::ivec2 chunkPos) const;
 
 	void update();
 
 	void updateTick();
 
     void sortChunks();
-
-    void renderChunksToShader(Shader& shader) const;
-
-	void renderChunksToShadow(Shader& shader) const;
-
-    void sortTransparentFaces() const;
 
     void sortChunks(glm::vec3 pos);
 

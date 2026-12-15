@@ -1,0 +1,59 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Light from emissive blocks (half resolution, only dispatched if there are any): a shadow ray
+// to a light picked by its brightness, and one bounce off the surrounding surfaces.
+layout(local_size_x = 8, local_size_y = 8) in;
+#define LIGHTS_BINDING 10
+#include "common.glsl"
+#include "trace.glsl"
+#include "lighting.glsl"
+#include "lights.glsl"
+layout(set = 0, binding = 7) uniform sampler2D gNormal;
+layout(set = 0, binding = 8) uniform sampler2D guide;
+layout(set = 0, binding = 9, rgba16f) uniform image2D light;
+
+const float BOUNCE_STRENGTH = 2.0f; // stands in for the bounces after the first
+
+void main() {
+    ivec2 gid = scheduledPixel(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(gid, ivec2(frame.width, frame.height)))) return;
+    vec4 surface = texelFetch(guide, gid, 0);
+    if (surface.a < 0.0f) return;
+    ivec2 fullSize = textureSize(gNormal, 0);
+    ivec2 pixel = min(gid * 2, fullSize - 1);
+    vec3 pos = frame.cameraPos.xyz + cameraRayDirection(vec2(pixel) + 0.5f, vec2(fullSize)) * surface.b;
+    vec4 previous = imageLoad(light, gid);
+    bool fresh = previous.a < 0.0f;
+    float skyPart = skyValue(previous.a);
+    uint first;
+    if (lightCell(pos, first) == 0u) {
+        imageStore(light, gid, vec4(0.0f, 0.0f, 0.0f, skyPart));
+        return;
+    }
+    vec3 n = normalize(texelFetch(gNormal, pixel, 0).xyz);
+    vec3 origin = offsetOrigin(pos, n);
+    seedRng(uvec2(gid) + 7919u, frame.frameIndex);
+
+    uint samples = fresh || frame.lightBlend > 0.5f ? 4u : 1u;
+    vec3 sum = vec3(0.0f);
+    for (uint i = 0u; i < samples * 2u; ++i) {
+        // Even: the surface itself. Odd: the surface hit by a random ray, weighted by its albedo.
+        vec3 p = origin, normal = n, weight = vec3(1.0f);
+        if ((i & 1u) != 0u) {
+            vec3 dir = cosineSampleHemisphere(n, rngNext2());
+            // Bounce rays ignore leaves and glass.
+            BlockHit hit = traceBlocks(origin, dir, 2.0f * BLOCK_LIGHT_RANGE, true);
+            if (!hit.hit || (materials[hit.tile] & MAT_EMISSIVE) != 0u) continue;
+            normal = hit.normal;
+            if (dot(normal, dir) > 0.0f) normal = -normal;
+            p = offsetOrigin(origin + dir * hit.distance, normal);
+            weight = BOUNCE_STRENGTH * srgbToLinear(hitAlbedo(hit));
+        }
+        LightSample s = sampleBlockLight(p, normal, 8u);
+        if (luminance(s.light) <= 0.0f || occluded(p, s.dir, s.distance - 0.02f)) continue;
+        sum += weight * s.light * min(1.0f, 6.0f / luminance(s.light)); // no fireflies
+    }
+    sum /= float(samples);
+    float blend = fresh ? 1.0f : lightWeight(decodeAge(surface.a), frame.lightBlend);
+    imageStore(light, gid, vec4(mix(previous.rgb, sum, blend), skyPart));
+}

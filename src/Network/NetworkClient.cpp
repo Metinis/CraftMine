@@ -1,240 +1,227 @@
+#include "Sockets.h"
+
 #include "NetworkClient.h"
 
-#include <iostream>
 #include <cstring>
+#include <iostream>
+#include <utility>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <errno.h>
-#endif
+NetworkClient::NetworkClient(const std::string& host, const uint16_t port) : currentState(State::Connecting) {
+    recvThread = std::thread(&NetworkClient::connectThreadFunc, this, host, port);
+}
 
-NetworkClient::NetworkClient()
-    : sockFd(-1)
-    , connected(false)
-    , shutdownRequested(false)
-{
+NetworkClient::NetworkClient(const SocketHandle connectedSocket) : sockFd(connectedSocket), currentState(State::Connected) {
+    sockets::configure(static_cast<sockets::Handle>(connectedSocket));
+    sendThread = std::thread(&NetworkClient::sendThreadFunc, this);
+    recvThread = std::thread(&NetworkClient::recvThreadFunc, this);
 }
 
 NetworkClient::~NetworkClient() {
-    disconnect();
+    NetworkClient::disconnect();
 }
 
-bool NetworkClient::connect(const std::string& host, uint16_t port) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        std::cerr << "[Network] WSAStartup failed" << std::endl;
-        return false;
+void NetworkClient::connectThreadFunc(const std::string& host, const uint16_t port) {
+    sockets::start();
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* addresses = nullptr;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &addresses) != 0 || addresses == nullptr) {
+        close("Unknown address: " + host);
+        return;
     }
-#endif
-
-    sockFd = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));
-    if (sockFd < 0) {
-        std::cerr << "[Network] Failed to create socket" << std::endl;
-        return false;
+    const sockets::Handle fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == sockets::NONE) {
+        freeaddrinfo(addresses);
+        close("Could not create a socket");
+        return;
     }
+    sockFd = static_cast<SocketHandle>(fd);
+    sockets::configure(fd);
 
-    struct sockaddr_in serverAddr;
-    std::memset(&serverAddr, 0, sizeof(serverAddr));
-    serverAddr.sin_family = AF_INET;
-    serverAddr.sin_port = htons(port);
-
-    if (inet_pton(AF_INET, host.c_str(), &serverAddr.sin_addr) <= 0) {
-        std::cerr << "[Network] Invalid address: " << host << std::endl;
-#ifdef _WIN32
-        closesocket(sockFd);
-#else
-        close(sockFd);
-#endif
-        sockFd = -1;
-        return false;
+    // Non-blocking, so that the attempt can be cancelled and doesn't take a minute to fail.
+    sockets::setBlocking(fd, false);
+    int error = ::connect(fd, addresses->ai_addr, static_cast<socklen_t>(addresses->ai_addrlen)) == 0 ? 0 : sockets::lastError();
+    freeaddrinfo(addresses);
+    if (sockets::connecting(error)) {
+        error = sockets::TIMED_OUT;
+        for (int waited = 0; waited < CONNECT_TIMEOUT_MS && !shutdownRequested; waited += 50) {
+            if (!sockets::waitConnected(fd, 50)) continue;
+            socklen_t size = sizeof(error);
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size);
+            break;
+        }
     }
-
-    if (::connect(sockFd, (struct sockaddr*)&serverAddr, sizeof(serverAddr)) < 0) {
-        std::cerr << "[Network] Connection failed to " << host << ":" << port << std::endl;
-#ifdef _WIN32
-        closesocket(sockFd);
-#else
-        close(sockFd);
-#endif
-        sockFd = -1;
-        return false;
+    if (shutdownRequested) return;
+    if (error != 0) {
+        close("No server at " + host + " (" + sockets::describe(error) + ")");
+        return;
     }
-
-    connected = true;
-    shutdownRequested = false;
-
-    recvThread = std::thread(&NetworkClient::recvThreadFunc, this);
-    recvThread.detach();
-
-    sendThread = std::thread(&NetworkClient::sendThreadFunc, this);
-    sendThread.detach();
-
+    sockets::setBlocking(fd, true);
     std::cout << "[Network] Connected to " << host << ":" << port << std::endl;
-    return true;
+    {
+        // disconnect() joins this thread before it looks at sendThread.
+        sendThread = std::thread(&NetworkClient::sendThreadFunc, this);
+        State expected = State::Connecting;
+        currentState.compare_exchange_strong(expected, State::Connected);
+    }
+    recvThreadFunc();
+}
+
+// Called by the threads when the connection ends; disconnect() cleans up.
+void NetworkClient::close(const std::string& why) {
+    {
+        std::lock_guard<std::mutex> lock(reasonMutex);
+        if (currentState == State::Closed) return;
+        reason = why;
+        currentState = State::Closed;
+    }
+    { std::lock_guard<std::mutex> lock(sendMutex); }
+    sendCv.notify_all();
+    if (!shutdownRequested) std::cerr << "[Network] " << why << std::endl;
+}
+
+std::string NetworkClient::closeReason() {
+    std::lock_guard<std::mutex> lock(reasonMutex);
+    return reason;
 }
 
 void NetworkClient::disconnect() {
-    if (!connected && sockFd < 0) return;
-
-    shutdownRequested = true;
-    connected = false;
-
-    sendCv.notify_all();
-
-    if (sockFd >= 0) {
-#ifdef _WIN32
-        shutdown(sockFd, SD_BOTH);
-        closesocket(sockFd);
-#else
-        shutdown(sockFd, SHUT_RDWR);
-        close(sockFd);
-#endif
-        sockFd = -1;
-    }
-}
-
-bool NetworkClient::isConnected() const {
-    return connected;
-}
-
-void NetworkClient::sendPacket(uint8_t type, const std::vector<uint8_t>& payload) {
-    if (!connected) return;
-
-    Packet pkt;
-    pkt.type = type;
-    pkt.payload = payload;
-
     {
         std::lock_guard<std::mutex> lock(sendMutex);
-        sendQueue.push(pkt);
+        shutdownRequested = true;
+    }
+    sendCv.notify_all();
+    if (sockFd != NO_SOCKET) shutdown(static_cast<sockets::Handle>(sockFd.load()), sockets::SHUT_BOTH); // wakes the threads
+    if (recvThread.joinable()) recvThread.join();
+    if (sendThread.joinable()) sendThread.join();
+    const SocketHandle fd = sockFd.exchange(NO_SOCKET);
+    if (fd != NO_SOCKET) sockets::close(static_cast<sockets::Handle>(fd));
+    currentState = State::Closed;
+}
+
+void NetworkClient::sendPacket(const uint8_t type, const std::vector<uint8_t>& payload) {
+    if (currentState == State::Closed) return;
+    if (1 + payload.size() > UINT16_MAX) {
+        std::cerr << "[Network] Packet 0x" << std::hex << static_cast<int>(type) << std::dec
+                  << " is too large: " << payload.size() << " bytes" << std::endl;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(sendMutex);
+        sendQueue.push({type, payload});
+        queuedBytes += 3 + payload.size();
     }
     sendCv.notify_one();
 }
 
 std::vector<Packet> NetworkClient::processIncoming() {
-    std::vector<Packet> packets;
     std::lock_guard<std::mutex> lock(incomingMutex);
-    while (!incomingQueue.empty()) {
-        packets.push_back(incomingQueue.front());
-        incomingQueue.pop();
-    }
-    return packets;
+    return std::exchange(incomingQueue, {});
 }
 
-bool NetworkClient::readExact(uint8_t* buffer, size_t length) {
+bool NetworkClient::readExact(uint8_t* buffer, const size_t length) {
     size_t totalRead = 0;
     while (totalRead < length) {
-        if (!connected || shutdownRequested) return false;
-
-#ifdef _WIN32
-        int n = recv(sockFd, reinterpret_cast<char*>(buffer + totalRead),
-                     static_cast<int>(length - totalRead), 0);
-#else
-        ssize_t n = recv(sockFd, buffer + totalRead, length - totalRead, 0);
-#endif
-        if (n <= 0) {
-            return false;
-        }
+        if (shutdownRequested || currentState == State::Closed) return false;
+        const auto n = recv(static_cast<sockets::Handle>(sockFd.load()), reinterpret_cast<char*>(buffer + totalRead),
+                            static_cast<int>(length - totalRead), 0);
+        if (n < 0 && sockets::interrupted()) continue;
+        if (n <= 0) return false;
         totalRead += static_cast<size_t>(n);
     }
     return true;
 }
 
 void NetworkClient::recvThreadFunc() {
-    while (connected && !shutdownRequested) {
-        // Read 2-byte length header (big-endian)
-        uint8_t headerBuf[2];
-        if (!readExact(headerBuf, 2)) {
-            if (connected) {
-                std::cerr << "[Network] Connection lost (read header)" << std::endl;
-                connected = false;
-            }
+    while (!shutdownRequested) {
+        uint8_t header[2];
+        if (!readExact(header, 2)) break;
+        const size_t length = static_cast<size_t>(header[0]) << 8 | header[1];
+        if (length < 1) {
+            close("Invalid data received");
             return;
         }
+        std::vector<uint8_t> data(length);
+        if (!readExact(data.data(), length)) break;
 
-        uint16_t packetLen = (static_cast<uint16_t>(headerBuf[0]) << 8) |
-                              static_cast<uint16_t>(headerBuf[1]);
-
-        if (packetLen < 1) {
-            std::cerr << "[Network] Invalid packet length: " << packetLen << std::endl;
-            connected = false;
-            return;
-        }
-
-        // Read packet type + payload
-        std::vector<uint8_t> data(packetLen);
-        if (!readExact(data.data(), packetLen)) {
-            if (connected) {
-                std::cerr << "[Network] Connection lost (read payload)" << std::endl;
-                connected = false;
-            }
-            return;
-        }
-
-        Packet pkt;
-        pkt.type = data[0];
-        pkt.payload.assign(data.begin() + 1, data.end());
-
-        {
-            std::lock_guard<std::mutex> lock(incomingMutex);
-            incomingQueue.push(pkt);
-        }
+        std::lock_guard<std::mutex> lock(incomingMutex);
+        if (incomingQueue.size() >= MAX_QUEUED_PACKETS) break;
+        incomingQueue.push_back({data[0], std::vector<uint8_t>(data.begin() + 1, data.end())});
     }
+    close("Connection lost");
 }
 
 void NetworkClient::sendThreadFunc() {
-    while (connected && !shutdownRequested) {
-        Packet pkt;
+    while (true) {
+        Packet packet;
         {
             std::unique_lock<std::mutex> lock(sendMutex);
-            sendCv.wait(lock, [this]() {
-                return !sendQueue.empty() || shutdownRequested || !connected;
+            sendCv.wait(lock, [this] {
+                return !sendQueue.empty() || shutdownRequested || currentState == State::Closed;
             });
-
-            if (shutdownRequested || !connected) return;
-            if (sendQueue.empty()) continue;
-
-            pkt = sendQueue.front();
+            if (shutdownRequested || currentState == State::Closed) return;
+            packet = std::move(sendQueue.front());
             sendQueue.pop();
         }
-
-        // Frame: [u16 length (big-endian)][u8 type][payload...]
-        uint16_t payloadLen = static_cast<uint16_t>(1 + pkt.payload.size());
-        uint8_t header[2];
-        header[0] = static_cast<uint8_t>((payloadLen >> 8) & 0xFF);
-        header[1] = static_cast<uint8_t>(payloadLen & 0xFF);
-
+        const size_t length = 1 + packet.payload.size();
         std::vector<uint8_t> frame;
-        frame.reserve(2 + payloadLen);
-        frame.push_back(header[0]);
-        frame.push_back(header[1]);
-        frame.push_back(pkt.type);
-        frame.insert(frame.end(), pkt.payload.begin(), pkt.payload.end());
+        frame.reserve(2 + length);
+        frame.push_back(static_cast<uint8_t>(length >> 8));
+        frame.push_back(static_cast<uint8_t>(length & 0xFF));
+        frame.push_back(packet.type);
+        frame.insert(frame.end(), packet.payload.begin(), packet.payload.end());
 
         size_t totalSent = 0;
         while (totalSent < frame.size()) {
-            if (!connected || shutdownRequested) return;
-
-#ifdef _WIN32
-            int n = send(sockFd, reinterpret_cast<const char*>(frame.data() + totalSent),
-                         static_cast<int>(frame.size() - totalSent), 0);
-#else
-            ssize_t n = send(sockFd, frame.data() + totalSent, frame.size() - totalSent, 0);
-#endif
+            const auto n = send(static_cast<sockets::Handle>(sockFd.load()), reinterpret_cast<const char*>(frame.data() + totalSent),
+                                static_cast<int>(frame.size() - totalSent), sockets::SEND_FLAGS);
+            if (n < 0 && sockets::interrupted()) continue;
             if (n <= 0) {
-                std::cerr << "[Network] Connection lost (send)" << std::endl;
-                connected = false;
+                close("Connection lost");
                 return;
             }
             totalSent += static_cast<size_t>(n);
         }
+        queuedBytes -= frame.size();
     }
+}
+
+TcpListener::TcpListener(const uint16_t port) {
+    sockets::start();
+    const sockets::Handle fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == sockets::NONE) return;
+#ifdef _WIN32
+    // SO_REUSEADDR means something else on Windows: another program could take over the port.
+    sockets::setOption(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#else
+    sockets::setOption(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || listen(fd, 8) != 0) {
+        std::cerr << "[Network] Port " << port << " is not available: " << sockets::describe(sockets::lastError()) << std::endl;
+        sockets::close(fd);
+        return;
+    }
+    sockets::setBlocking(fd, false);
+    sockFd = static_cast<SocketHandle>(fd);
+    std::cout << "[Network] Listening on port " << port << std::endl;
+}
+
+TcpListener::~TcpListener() {
+    if (listening()) sockets::close(static_cast<sockets::Handle>(sockFd));
+}
+
+std::vector<std::unique_ptr<Connection>> TcpListener::accept() {
+    std::vector<std::unique_ptr<Connection>> connections;
+    while (listening()) {
+        const sockets::Handle fd = ::accept(static_cast<sockets::Handle>(sockFd), nullptr, nullptr);
+        if (fd == sockets::NONE) break;
+        sockets::setBlocking(fd, true); // some systems copy this from the listening socket
+        connections.push_back(std::make_unique<NetworkClient>(static_cast<SocketHandle>(fd)));
+    }
+    return connections;
 }

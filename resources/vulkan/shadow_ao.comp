@@ -1,0 +1,102 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Half resolution: a jittered sun shadow ray + N short ambient occlusion rays per 2x2 pixel block,
+// accumulated over time with reprojection.
+// Output: r = sun visibility, g = ambient occlusion, b = distance to camera, a = face id and age.
+// Second output: light of the previous frame, reprojected, which the next two shaders update.
+// rgb = light from emissive blocks, a = fraction of the sky that is visible.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+#include "trace.glsl"
+#include "lighting.glsl"
+layout(set = 0, binding = 7) uniform sampler2D gDistance;
+layout(set = 0, binding = 8) uniform sampler2D gNormal;
+layout(set = 0, binding = 9) uniform sampler2D history;
+layout(set = 0, binding = 10) uniform sampler2D lightHistory;
+layout(set = 0, binding = 11) uniform sampler2D smoothLightHistory;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 13, rgba16f) uniform writeonly image2D lightOutput;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(frame.width, frame.height);
+    if (any(greaterThanEqual(gid, size))) return;
+
+    ivec2 fullSize = textureSize(gDistance, 0);
+    ivec2 pixel = min(gid * 2, fullSize - 1);
+    float distance = texelFetch(gDistance, pixel, 0).r;
+    // Sky, or completely hidden by fog.
+    if (distance <= 0.0f || distance >= frame.fogEnd) {
+        imageStore(result, gid, vec4(1.0f, 1.0f, 0.0f, -1.0f));
+        imageStore(lightOutput, gid, vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        return;
+    }
+    vec3 n = normalize(texelFetch(gNormal, pixel, 0).xyz);
+    float face = faceId(n);
+    vec3 pos = frame.cameraPos.xyz + cameraRayDirection(vec2(pixel) + 0.5f, vec2(fullSize)) * distance;
+    vec3 origin = offsetOrigin(pos, n);
+
+    // Reproject into the previous frame; accept the history if it saw the same surface.
+    vec4 previous = vec4(0.0f);
+    vec4 previousLight = vec4(0.0f, 0.0f, 0.0f, borrowed(1.0f));
+    float age = -1.0f; // history length of the accepted history sample, -1 = none
+    if (frame.lightHistoryValid != 0u) {
+        vec2 prevUV;
+        bool inFront = previousUV(pos, prevUV);
+        ivec2 prevPixel = ivec2(floor(clamp(prevUV, -1.0f, 2.0f) * vec2(size)));
+        ivec2 inside = clamp(prevPixel, ivec2(0), size - 1);
+        previousLight = texelFetch(lightHistory, inside, 0);
+        vec4 h = texelFetch(history, inside, 0);
+        float expected = length(pos - frame.prevCameraPos.xyz);
+        if (inFront && prevPixel == inside && h.a >= 0.0f && decodeFace(h.a) == face &&
+            abs(h.b - expected) < 0.03f * expected + 0.1f) {
+            previous = h;
+            age = decodeAge(h.a);
+        } else {
+            previousLight = texelFetch(smoothLightHistory, inside, 0);
+            previousLight.a = borrowed(previousLight.a);
+        }
+    }
+
+    // Pixels without history (disocclusions, screen edges while turning) trace 4x the rays.
+    uint rayScale = age < 0.0f ? 4u : 1u;
+    seedRng(uvec2(gid), frame.frameIndex & 15u);
+    // Shadows restart when the geometry changes.
+    bool shadowHistory = age >= 0.0f && frame.accumulatedFrames > 0u;
+    uint shadowRays = shadowHistory ? 1u : 4u;
+
+    float visibility = 0.0f;
+    if (dot(n, frame.lightDir.xyz) > 0.0f && any(greaterThan(frame.directLight.rgb, vec3(0.0f)))) {
+        float lit = 0.0f;
+        for (uint i = 0u; i < shadowRays; ++i) {
+            lit += occluded(origin, sampleCone(frame.lightDir.xyz, 0.9996f, rngNext2()), 1000.0f) ? 0.0f : 1.0f;
+        }
+        visibility = lit / float(shadowRays);
+    }
+
+    float ao = 1.0f;
+    uint aoRays = frame.aoSamples * rayScale;
+    if (aoRays > 0u) {
+        float hits = 0.0f;
+        for (uint i = 0u; i < aoRays; ++i) {
+            if (occluded(origin, cosineSampleHemisphere(n, spread2(uvec2(gid), frame.frameIndex + i * 17u)), frame.aoRadius)) hits += 1.0f;
+        }
+        ao = 1.0f - hits / float(aoRays);
+    }
+
+    vec2 value = vec2(visibility, ao);
+    float newAge = 0.0f;
+    if (age >= 0.0f) {
+        newAge = min(age + 1.0f, MAX_AGE);
+        // Running averages that turn exponential once the history is long enough. Occlusion doesn't
+        // change by itself, so it can average over many more frames than the shadows.
+        float shadowWeight = shadowHistory ? 1.0f / (min(newAge, MAX_SHADOW_AGE) + 1.0f) : 1.0f;
+        // After a block edit the old occlusion has to go quickly. Chunks that merely load don't count.
+        float aoWeight = max(1.0f / (newAge + 1.0f), frame.lightBlend > 0.2f ? 0.2f : 0.0f);
+        value = mix(previous.rg, value, vec2(shadowWeight, aoWeight));
+    }
+    imageStore(result, gid, vec4(value, distance, encodeFaceAge(face, newAge)));
+    // Without light sources block_light doesn't run: the light of the last one ends here.
+    if (frame.blockLights == 0u) previousLight.rgb = vec3(0.0f);
+    imageStore(lightOutput, gid, previousLight);
+}

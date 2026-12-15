@@ -1,7 +1,7 @@
 #ifndef FRUSTUM_H
 #define FRUSTUM_H
-#include "glm.hpp"
-#include "vec3.hpp"
+#include <glm/glm.hpp>
+#include <glm/vec3.hpp>
 #include <array>
 #include "Input/Camera.h"
 
@@ -38,10 +38,9 @@ public:
         Plane nearFace;
     };
 
-    static bool isChunkInFrustum(const glm::vec3& minCorner, const glm::vec3& maxCorner, const FrustumPlanes& frumstumPlanes) ;
-    static FrustumPlanes createFrustumFromCamera(const Camera& cam, float aspect, float fovY,
+    static bool isChunkInFrustum(const glm::vec3& minCorner, const glm::vec3& maxCorner, const FrustumPlanes& frustum) ;
+    static FrustumPlanes createFrustumFromCamera(const Camera& cam, float aspect, float fovYDegrees,
                                                                 float zNear, float zFar);
-    static bool isPointInFrustum(const glm::vec3& point, const FrustumPlanes& frustum);
 };
 
 

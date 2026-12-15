@@ -179,7 +179,8 @@ void ChunkGeneration::generateLeaves(int startX, int endX, int startZ, int endZ,
                                            : chunk.chunkPosition.y;
 
                 if (tempChunkX >= 0 && tempChunkX < World::SIZE && tempChunkZ >= 0 && tempChunkZ < World::SIZE) {
-                    Chunk* tempChunk = chunk.world.GetChunk(tempChunkX, tempChunkZ);
+                    // A detached chunk is generated outside of the world's threads: its leaves always wait.
+                    Chunk* tempChunk = chunk.detached ? nullptr : chunk.world.GetChunk(tempChunkX, tempChunkZ);
 
                     const int tempChunkLocalX = (x < 0) ? (Chunk::SIZE + x) : (x > Chunk::SIZE - 1) ? (x - Chunk::SIZE) : x;
 
@@ -260,6 +261,11 @@ void ChunkGeneration::addWaterBorderingChunk() {
 }
 //WorldThreading::addToBlocksToBeAdded(glm::ivec2(tempChunkX, tempChunkZ), glm::ivec3(tempChunkLocalX, y, tempChunkLocalZ), 8);
 
+// Water doesn't flow into chunks that aren't loaded.
+static bool isAir(const Chunk* chunk, const glm::ivec3 localPos) {
+    return chunk != nullptr && chunk->generatedBlockData && chunk->GetBlockID(localPos) == 0;
+}
+
 void ChunkGeneration::UpdateWater(Chunk &chunk, glm::ivec3 waterPos) {
     const int left = waterPos.x - 1;
     const int right = waterPos.x + 1;
@@ -279,7 +285,7 @@ void ChunkGeneration::UpdateWater(Chunk &chunk, glm::ivec3 waterPos) {
         auto borderingChunkPosition = glm::ivec2(chunk.chunkPosition.x - 1, chunk.chunkPosition.y);
         //if(chunk.world.GetChunk(borderingChunkPosition)) {
             //if(!chunk.world.GetChunk(borderingChunkPosition)->generatedBlockData) {
-                if (chunk.world.GetChunk(borderingChunkPosition)->GetBlockID(blockPosInBorderingChunk) == 0) {
+                if (isAir(chunk.world.GetChunk(borderingChunkPosition), blockPosInBorderingChunk)) {
 
                     auto block = BlocksToBeAdded(borderingChunkPosition, blockPosInBorderingChunk, 5);
 
@@ -306,7 +312,7 @@ void ChunkGeneration::UpdateWater(Chunk &chunk, glm::ivec3 waterPos) {
 
         //if(chunk.world.GetChunk(borderingChunkPosition)) {
             //if (chunk.world.GetChunk(borderingChunkPosition)->GetBlockID(blockPosInBorderingChunk) == 0) {
-                if(!chunk.world.GetChunk(borderingChunkPosition)->generatedBlockData) {
+                if (isAir(chunk.world.GetChunk(borderingChunkPosition), blockPosInBorderingChunk)) {
                     auto block = BlocksToBeAdded(borderingChunkPosition, blockPosInBorderingChunk, 5);
 
                     if (std::find(chunk.world.liquidToBeChecked.begin(), chunk.world.liquidToBeChecked.end(), block) == chunk.
@@ -327,7 +333,7 @@ void ChunkGeneration::UpdateWater(Chunk &chunk, glm::ivec3 waterPos) {
         auto blockPosInBorderingChunk = glm::ivec3(waterPos.x, waterPos.y, Chunk::SIZE - 1);
         auto borderingChunkPosition = glm::ivec2(chunk.chunkPosition.x, chunk.chunkPosition.y - 1);
 
-        if (chunk.world.GetChunk(borderingChunkPosition)->GetBlockID(blockPosInBorderingChunk) == 0) {
+        if (isAir(chunk.world.GetChunk(borderingChunkPosition), blockPosInBorderingChunk)) {
 
             auto block = BlocksToBeAdded(borderingChunkPosition, blockPosInBorderingChunk, 5);
 
@@ -352,7 +358,7 @@ void ChunkGeneration::UpdateWater(Chunk &chunk, glm::ivec3 waterPos) {
 
         //if(chunk.world.GetChunk(borderingChunkPosition)) {
             //if(!chunk.world.GetChunk(borderingChunkPosition)->generatedBlockData) {
-                if (chunk.world.GetChunk(borderingChunkPosition)->GetBlockID(blockPosInBorderingChunk) == 0) {
+                if (isAir(chunk.world.GetChunk(borderingChunkPosition), blockPosInBorderingChunk)) {
 
                     auto block = BlocksToBeAdded(borderingChunkPosition, blockPosInBorderingChunk, 5);
 

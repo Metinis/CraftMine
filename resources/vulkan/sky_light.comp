@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Sky visibility (half resolution): darkens the ambient light in caves and buildings.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+#include "trace.glsl"
+#include "lighting.glsl"
+layout(set = 0, binding = 7) uniform sampler2D gNormal;
+layout(set = 0, binding = 8) uniform sampler2D guide;
+layout(set = 0, binding = 9, rgba16f) uniform image2D light;
+
+void main() {
+    ivec2 gid = scheduledPixel(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(gid, ivec2(frame.width, frame.height)))) return;
+    vec4 surface = texelFetch(guide, gid, 0);
+    if (surface.a < 0.0f) return;
+    vec4 previous = imageLoad(light, gid);
+    bool fresh = previous.a < 0.0f;
+
+    ivec2 fullSize = textureSize(gNormal, 0);
+    ivec2 pixel = min(gid * 2, fullSize - 1);
+    vec3 n = normalize(texelFetch(gNormal, pixel, 0).xyz);
+    vec3 pos = frame.cameraPos.xyz + cameraRayDirection(vec2(pixel) + 0.5f, vec2(fullSize)) * surface.b;
+    vec3 origin = offsetOrigin(pos, n);
+
+    uint rays = fresh ? 4u : 1u;
+    float open = 0.0f;
+    for (uint i = 0u; i < rays; ++i) {
+        // Leaves, glass and flowers let the sky through. Skipping them also saves the alpha tests.
+        vec2 u = spread2(uvec2(gid) + 4649u, frame.frameIndex / 4u + i * 17u);
+        open += traceBlocks(origin, cosineSampleHemisphere(n, u), 64.0f, true).hit ? 0.0f : 1.0f;
+    }
+    open /= float(rays);
+    // Stays marked as borrowed for block_light, which runs next and clears the mark.
+    float value = fresh ? open : mix(previous.a, open, lightWeight(decodeAge(surface.a), min(frame.lightBlend, 0.15f)));
+    imageStore(light, gid, vec4(previous.rgb, fresh && frame.blockLights != 0u ? borrowed(value) : value));
+}

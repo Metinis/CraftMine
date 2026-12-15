@@ -5,24 +5,22 @@
 #ifndef CRAFTMINE_CROSSHAIR_H
 #define CRAFTMINE_CROSSHAIR_H
 
-#include "Graphics/VBO.h"
-#include "Graphics/IBO.h"
-#include "Graphics/VAO.h"
-#include "Graphics/Shader.h"
+#include <vector>
+#include <glm/glm.hpp>
+#include "Render/Gfx.h"
+#include "Graphics/Texture.h"
 
 
 class Crosshair {
 private:
-    VAO* CrosshairVAO;
-    VBO* CrosshairVBO;
-    VBO* UVVBO;
-    Shader* shader;
+    gfx::Buffer positionBuffer;
+    gfx::Buffer uvBuffer;
 
     std::vector<glm::vec2> vertices;
     std::vector<glm::vec2> UVCoords;
 public:
     Crosshair();
-    void renderCrosshair() const;
+    void renderCrosshair(const Texture& guiTexture) const;
 };
 
 

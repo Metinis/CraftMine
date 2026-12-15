@@ -1,57 +1,88 @@
 #pragma once
-#include "Graphics/Shader.h"
+#include <memory>
+#include <vector>
+
 #include "Graphics/Texture.h"
+#include "Render/Gfx.h"
+#include "Render/Backend.h"
+#include "Render/BlockLights.h"
 #include "Input/Camera.h"
-#include "Graphics/FBO.h"
 #include "Graphics/Mesh.h"
 #include "WorldGen/Chunk.h"
 #include "WorldGen/World.h"
 #include "Game.h"
-#include "Graphics/ScreenQuad.h"
 #include "Player/Crosshair.h"
+#include "Player/HeldItem.h"
 #include "Player/Toolbar.h"
 #include "Player/Inventory.h"
 #include "Graphics/CursorBlock.h"
+#include "Graphics/VersionText.h"
+#include "Graphics/TextRenderer.h"
+#include "Player/Chat.h"
+#include "Player/RemotePlayer.h"
+#include "WorldGen/DayCycle.h"
+#include <unordered_map>
 
-class UBO;
+class Menu;
 
 class SceneRenderer {
 private:
-    static int SHADOW_RESOLUTION;
-
-    glm::mat4 model{};
-
-
     int lastTexture = 1;
     int lastTime = 0;
-    float minBrightness = 0.5f; //minimum brightness of the scene
-    float maxBrightnessFactor = 1.0f; //max brightness mutliplier of the scene
-    bool day = true;
-
-
-    int sunZOffset = 25;
 
     glm::ivec3 lastOutlinePos{};
+    bool hasOutline = false;
+    gfx::Buffer outlineVertices;
+    gfx::Buffer outlineIndices;
+
     glm::vec3 fogColor = glm::vec3(0.55f, 0.75f, 1.0f);
-
-    glm::vec3 lightPos = glm::vec3(0,0,0);
-
-    glm::vec3 lightDir = glm::vec3(20.0f, 200, 20.0f);
-
-    VAO* outlineVAO = nullptr;
-    VBO* outlineVBO = nullptr;
-    IBO* outlineIBO = nullptr;
+    float fogStart = 0.0f;
+    float fogEnd = 0.0f;
 
     Camera& camera;
-
-    FBO* fbo{};
-    ScreenQuad* screenQuad{};
     Crosshair* ui;
+    VersionText* versionText;
+    TextRenderer* textRenderer;
 
-    unsigned int gBuffer{};
-    GLuint gPosition{}, gNormal{}, gAlbedoSpec{};
-    unsigned int rboDepth{};
+    RenderMode mode = RenderMode::Hybrid;
+    bool wireframe = false;
 
+    // Path tracer accumulation state
+    glm::mat4 lastViewProj{0.0f};
+    uint64_t lastSceneGeneration = 0;
+    uint32_t accumulatedFrames = 0;   // path tracer
+    int framesSinceLightChange = 1000;
+    int framesSinceEdit = 1000;
+    int framesSinceMotion = 0;
+    uint32_t hybridHistoryFrames = 0; // hybrid shadow/AO history (reprojected, survives camera motion)
+    glm::vec3 lastCameraPos{0.0f};
+    bool pathTraceHistoryReset = true; // MetalFX history + exposure snap
+    double lastRenderTime = 0.0;
+    uint32_t frameCounter = 0;
+    bool lastInWater = false;
+    glm::vec3 lastSunDirection{0.0f}; // when the accumulation started
+
+    // F3 statistics
+    bool statsEnabled = false;
+    double statsWindowStart = 0.0;
+    double lastFrameTime = 0.0;
+    double cpuFrameSum = 0.0;
+    double worstFrame = 0.0;
+    double updateSum = 0.0; // World::update
+    double encodeSum = 0.0; // renderFrame without waiting for the GPU or a drawable
+    uint32_t statsFrames = 0;
+    void reportStats();
+
+    gfx::BlockLights blockLights;
+    uint64_t lightsVersion = 0;
+
+    void initialiseTextures();
+    void updateFog(int viewDistance);
+    void renderBlockOutline(const World& world);
+    void updateOutlineBuffers(const glm::ivec3& globalPos, unsigned char blockID);
+    void renderGUI() const;
+    void renderHud() const;
+    void renderHeldItem(const World& world, float deltaTime);
 
 public:
     glm::mat4 view{};
@@ -59,75 +90,59 @@ public:
 
     static float cameraNearPlane;
     static float cameraFarPlane;
-    static std::vector<float> shadowCascadeLevels;
+    static constexpr float cameraFovY = 65.0f; // degrees
 
-    FBO* depthFBO{};
-    UBO* ubo{};
-    Shader* shader{};
-    Shader* transparentShader{};
-    Shader* outlineShader{};
-    Shader* frameShader{};
-    Shader* shadowMapShader{};
-    Shader* geometryShader{};
+    // Hybrid mode settings
+    static constexpr unsigned int aoSamples = 1; // per frame; accumulated temporally
+    static constexpr float aoRadius = 3.0f;
+    // Path tracer settings
+    static constexpr unsigned int maxBounces = 4;
+    static constexpr float pathTraceScale = 0.5f; // render resolution relative to the window
+    static constexpr float denoiseOutputScale = 1.0f; // MetalFX output resolution relative to the window
+
     Texture* worldTexture{};
+    Texture* skyTexture{};
     Texture* guiTexture{};
     Texture* inventoryTexture{};
     CursorBlock* cursorBlock{};
+    HeldItem* heldItem{};
+
+    // Multiplayer (owned by Game)
+    const std::unordered_map<uint32_t, RemotePlayer>* remotePlayers = nullptr;
+    Chat* chat = nullptr;
+    bool multiplayer = false;
+    Menu* menu = nullptr;
+    bool hideHud = false; // no game is running behind the menu
 
     Player& player;
 
-    float sunXOffset = 100;
-    float sunYOffset = 50;
+    Daylight daylight = DayCycle().light(); // set every frame
 
     bool inventoryOpen = false;
     unsigned char blockGrabbed = 0;
 
     SceneRenderer(Camera& _camera, Player& _player);
+    ~SceneRenderer();
 
-    void initialiseWorldShaders();
+    // After the sun moved in one step: don't blend the old light into the new.
+    void resetLightHistory();
 
-    void initialiseShadowMap();
-
-    void updateShadowProjection();
-
-    void loadShader(const Shader& _shader, int viewDistance) const;
+    void updateViewDistance(int viewDistance);
 
     void changeGlobalTexture();
 
     void updateShaders();
 
-    void renderBlockOutline(const World& world);
+    float getFogEnd() const { return fogEnd; }
 
-    void drawOutline() const;
-
-    static void renderMesh(Mesh& mesh, Shader& _shader);
-
-    static void render(Shader& _shader, const World& world);
-
-    static void render(const World& world);
-
-    void renderToShadowMap(const World& world) const;
-
-    void renderWorld(const World& world);
-
-    void setFBODimensions(int width, int height) const;
-
-    void renderQuad() const;
+    // Renders and presents one frame (world, effects, UI).
+    void renderFrame(const World& world);
 
     void changeSlotToolbar(int slot) const;
 
-    void initialiseGBuffer();
-
-    void setGBufferDimensions(int width, int height) const;
-
-    void renderGUI() const;
-
-    void updateOutlineBuffers(const glm::ivec3 &globalPos, unsigned char blockID);
-
-    static std::vector<glm::vec4> getFrustumCornersWorldSpace(const glm::mat4& proj, const glm::mat4& view);
-
-    glm::mat4 getLightSpaceMatrix(float nearPlane, float farPlane) const;
-
-    std::vector<glm::mat4> getLightSpaceMatrices() const;
-
+    void cycleRenderMode();
+    RenderMode renderMode() const { return mode; }
+    void toggleWireframe() { wireframe = !wireframe; }
+    void toggleStats();
+    void addUpdateTime(double seconds) { updateSum += seconds; }
 };

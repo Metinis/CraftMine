@@ -1,0 +1,23 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Sun or moon light on the nearest water surface, full resolution: 1 = lit, 0 = in the shadow.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+#include "trace.glsl"
+layout(set = 0, binding = 7) uniform sampler2D waterSurface;
+layout(set = 0, binding = 8, r32f) uniform writeonly image2D result;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(gid, ivec2(frame.width, frame.height)))) return;
+    vec2 surface = texelFetch(waterSurface, gid, 0).rg;
+    float lit = 1.0f;
+    if (surface.r > 0.0f && surface.r < frame.fogEnd) {
+        vec3 n = faceNormal(uint(surface.g + 0.5f));
+        if (any(greaterThan(directLight(n), vec3(0.0f)))) {
+            vec3 pos = frame.cameraPos.xyz + cameraRayDirection(vec2(gid) + 0.5f, vec2(frame.width, frame.height)) * surface.r;
+            lit = occluded(offsetOrigin(pos, n), frame.lightDir.xyz, 1000.0f) ? 0.0f : 1.0f;
+        }
+    }
+    imageStore(result, gid, vec4(lit));
+}

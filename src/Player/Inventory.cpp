@@ -24,72 +24,24 @@ Inventory::Inventory(Toolbar& _toolbar) : toolbar(_toolbar){
             glm::vec2(0.6875f, 0.80859375f), // bottom right
     };
 
-    shader = new Shader("../resources/shader/UIShader.vs", "../resources/shader/UIShader.fs");
-    vao = new VAO();
-    vbo = new VBO(vertices);
-    shader->use();
-    vao->Bind();
-    vbo->Bind();
-    vao->LinkToVAO(shader->getAttribLocation("aPos"), 2, *vbo);
-    VBO::Unbind();
-
-    textureVBO = new VBO(UVCoords);
-    vao->Bind();
-    textureVBO->Bind();
-    vao->LinkToVAO(shader->getAttribLocation("aTexCoord"), 2, *textureVBO);
-    VBO::Unbind();
+    positionBuffer.setData(vertices);
+    uvBuffer.setData(UVCoords);
 
     loadItemsRendering();
 
 }
-void Inventory::renderInventory() const
+void Inventory::renderInventory(const Texture& inventoryTexture) const
 {
-    shader->use();
-    vao->Bind();
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(vertices.size()));
-    VAO::Unbind();
+    gfx::drawUI(positionBuffer, uvBuffer, static_cast<int>(vertices.size()), inventoryTexture);
 }
 void Inventory::loadItemsRendering() {
     deleteItemBuffers();
     loadItemsRenderingInv();
     loadItemsRenderingToolbar();
-    constexpr auto model = glm::mat4(1.0f);
-    constexpr auto view = glm::mat4(1.0f);
-    itemShader = new Shader("../resources/shader/itemUI.vs", "../resources/shader/itemUI.fs");
-    itemShader->use();
-
-    GLFWmonitor* primaryMonitor = glfwGetPrimaryMonitor();
-
-    // Get the video mode of the primary monitor
-    const GLFWvidmode* mode = glfwGetVideoMode(primaryMonitor);
-
-    // Calculate the aspect ratio
-    const float aspectRatio = static_cast<float>(mode->width) / static_cast<float>(mode->height);
-    const glm::mat4 proj = glm::perspective(glm::radians(65.0f), aspectRatio, 0.1f, 100.0f);
-    itemShader->setMat4("model", model);
-    itemShader->setMat4("view", view);
-    itemShader->setMat4("projection", proj);
-
-    itemVAO = new VAO();
-    itemVBO = new VBO(itemVertices);
-    itemVAO->Bind();
-    itemVBO->Bind();
-    itemVAO->LinkToVAO(itemShader->getAttribLocation("aPos"), 3, *itemVBO);
-    VBO::Unbind();
-
-    itemUVVBO = new VBO(itemUVCoords);
-    itemVAO->Bind();
-    itemUVVBO->Bind();
-    itemVAO->LinkToVAO(itemShader->getAttribLocation("aTexCoord"), 2, *itemUVVBO);
-    VBO::Unbind();
-
-    itemBrightnessVBO = new VBO(itemBrightness);
-    itemVAO->Bind();
-    itemBrightnessVBO->Bind();
-    itemVAO->LinkToVAO(itemShader->getAttribLocation("aBrightness"), 1, *itemBrightnessVBO);
-    VBO::Unbind();
-
-    itemIBO = new IBO(indices);
+    itemPositions.setData(itemVertices);
+    itemUVs.setData(itemUVCoords);
+    itemBrightnessBuffer.setData(itemBrightness);
+    itemIndices.setData(indices);
 }
 void Inventory::loadItemsRenderingInv(){
     for(int i = 0; i < 9; i++){
@@ -235,7 +187,7 @@ void Inventory::loadItemsRenderingToolbar() {
             for (glm::vec2 uvCoord: uvCoords) {
                 itemUVCoords.push_back(uvCoord);
             }
-            ChunkMeshGeneration::AddIndices(3, indices, indexCount);
+            ChunkMeshGeneration::AddIndices(1, indices, indexCount);
         }
 
     }
@@ -280,13 +232,9 @@ void Inventory::loadCustomData(const int i, std::vector<glm::vec3> &verts, std::
     }
 }
 
-void Inventory::renderItems() const{
-    itemShader->use();
-    itemVAO->Bind();
-    itemIBO->Bind();
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-    VAO::Unbind();
-    IBO::Unbind();
+void Inventory::renderItems(const Texture& terrainTexture) const{
+    gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
+                   glm::mat4(1.0f), terrainTexture);
 }
 
 unsigned char Inventory::getItemAtSlot(const int x, const int y) const {
@@ -344,26 +292,10 @@ int Inventory::determineToolbarIndex(const float mouseX, const float mouseY){
 }
 
 void Inventory::deleteItemBuffers(){
-    if(itemShader != nullptr){
-        delete itemShader;
-        itemShader = nullptr;
-    }
-    if(itemVAO != nullptr){
-        delete itemVAO;
-        itemVAO = nullptr;
-    }if(itemVBO != nullptr){
-        delete itemVBO;
-        itemVBO = nullptr;
-    }if(itemBrightnessVBO != nullptr){
-        delete itemBrightnessVBO;
-        itemBrightnessVBO = nullptr;
-    }if(itemUVVBO != nullptr){
-        delete itemUVVBO;
-        itemUVVBO = nullptr;
-    }if(itemIBO != nullptr){
-        delete itemIBO;
-        itemIBO = nullptr;
-    }
+    itemPositions = gfx::Buffer();
+    itemUVs = gfx::Buffer();
+    itemBrightnessBuffer = gfx::Buffer();
+    itemIndices = gfx::Buffer();
     indices.clear();
     indexCount = 0;
     itemVertices.clear();

@@ -1,0 +1,83 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Edge aware blur of the block light, the sky visibility and the ambient occlusion, run with a
+// growing step. The occlusion is part of the guide, which is passed on with it; the shadow in there
+// stays sharp. Not fed back into the history, so light doesn't creep around corners.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+#include "lighting.glsl"
+layout(set = 0, binding = 1) uniform sampler2D source;
+layout(set = 0, binding = 2) uniform sampler2D guide;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D guideResult;
+layout(push_constant) uniform Push { int widestStep; };
+
+vec4 readLight(ivec2 p) {
+    vec4 v = texelFetch(source, p, 0);
+    return vec4(v.rgb, skyValue(v.a));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(source, 0);
+    if (any(greaterThanEqual(gid, size))) return;
+    vec4 center = texelFetch(guide, gid, 0);
+    if (center.a < 0.0f) {
+        imageStore(result, gid, readLight(gid));
+        imageStore(guideResult, gid, center);
+        return;
+    }
+    // The last pass is only for places that just came into view, which have few samples yet.
+    int stepSize = max(widestStep, 1);
+    if (widestStep > 3) {
+        float age = decodeAge(center.a);
+        if (age >= 24.0f) {
+            imageStore(result, gid, readLight(gid));
+            imageStore(guideResult, gid, center);
+            return;
+        }
+        if (age >= 10.0f) stepSize = widestStep / 2;
+    }
+    // Nothing to smooth where the surroundings are uniform (open land without lamps).
+    // Above 0.5 the sky counts as fully open, see skyAmbient().
+    const vec4 limit = vec4(1e4f, 1e4f, 1e4f, 0.5f);
+    vec4 middle = min(readLight(gid), limit);
+    vec4 difference = vec4(0.0f);
+    float occlusionDifference = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 p = clamp(gid + ivec2((i & 1) * 4 - 2, (i & 2) * 2 - 2) * stepSize, ivec2(0), size - 1);
+        difference = max(difference, abs(min(readLight(p), limit) - middle));
+        occlusionDifference = max(occlusionDifference, abs(texelFetch(guide, p, 0).g - center.g));
+    }
+    if (all(lessThan(difference, vec4(0.002f))) && occlusionDifference < 0.002f) {
+        imageStore(result, gid, middle);
+        imageStore(guideResult, gid, center);
+        return;
+    }
+
+    float face = decodeFace(center.a);
+    float tolerance = (0.02f * center.b + 0.05f) * float(stepSize);
+    // Step 0 is a small pass of step 1: it evens out neighbours, so that the next one can skip every
+    // other pixel.
+    int radius = widestStep == 0 ? 1 : 2;
+    vec3 kernelWeights = radius == 1 ? vec3(0.5f, 0.25f, 0.0f) : vec3(0.375f, 0.25f, 0.0625f);
+    vec4 sum = vec4(0.0f);
+    float weightSum = 0.0f, occlusionSum = 0.0f, occlusionWeight = 0.0f;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            ivec2 p = gid + ivec2(x, y) * stepSize;
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size))) continue;
+            vec4 g = texelFetch(guide, p, 0);
+            if (g.a < 0.0f || decodeFace(g.a) != face) continue;
+            vec4 value = texelFetch(source, p, 0);
+            float w = kernelWeights[abs(x)] * kernelWeights[abs(y)] * exp(-abs(g.b - center.b) / tolerance);
+            occlusionSum += g.g * w;
+            occlusionWeight += w;
+            if (value.a < 0.0f) w *= 0.1f; // borrowed light is only a guess
+            sum += vec4(value.rgb, skyValue(value.a)) * w;
+            weightSum += w;
+        }
+    }
+    imageStore(result, gid, sum / weightSum);
+    imageStore(guideResult, gid, vec4(center.r, occlusionSum / occlusionWeight, center.ba));
+}

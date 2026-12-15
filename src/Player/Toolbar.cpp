@@ -41,35 +41,10 @@ Toolbar::Toolbar()
             glm::vec2(0.09375f, 0.0859375f), // top right
             glm::vec2(0.09375f, 0.1796875f), // bottom right
     };
-    shader = new Shader("../resources/shader/UIShader.vs", "../resources/shader/UIShader.fs");
-    ToolBarVAO = new VAO();
-    ToolBarVBO = new VBO(vertices);
-    shader->use();
-    ToolBarVAO->Bind();
-    ToolBarVBO->Bind();
-    ToolBarVAO->LinkToVAO(shader->getAttribLocation("aPos"), 2, *ToolBarVBO);
-    VBO::Unbind();
-
-    textureVBO = new VBO(UVCoords);
-    ToolBarVAO->Bind();
-    textureVBO->Bind();
-    ToolBarVAO->LinkToVAO(shader->getAttribLocation("aTexCoord"), 2, *textureVBO);
-    VBO::Unbind();
-
-    slotVAO = new VAO();
-    slotVBO = new VBO(slotVertices);
-    slotVAO->Bind();
-    slotVBO->Bind();
-    slotVAO->LinkToVAO(shader->getAttribLocation("aPos"), 2, *slotVBO);
-    VBO::Unbind();
-
-    slotTextureVBO = new VBO(slotUVCoords);
-    slotVAO->Bind();
-    slotTextureVBO->Bind();
-    slotVAO->LinkToVAO(shader->getAttribLocation("aTexCoord"), 2, *slotTextureVBO);
-    VBO::Unbind();
-
-
+    toolbarPositions.setData(vertices);
+    toolbarUVs.setData(UVCoords);
+    slotPositions.setData(slotVertices);
+    slotUVs.setData(slotUVCoords);
 
     int j = 0;
     for(unsigned char & toolbarItem : toolbarItems){
@@ -102,11 +77,7 @@ void Toolbar::changeSlot(const int currentSlot) {
             glm::vec2(toolbarCenterX + halfSlotWidth + offset, toolbarBottomY + toolbarHeight + offset), // Top right
             glm::vec2(toolbarCenterX + halfSlotWidth + offset, toolbarBottomY - offset),  // Bottom right
     };
-    slotVAO->Bind();
-    slotVBO->SetNewData(slotVertices);
-    slotVBO->Bind();
-    slotVAO->LinkToVAO(shader->getAttribLocation("aPos"), 2, *slotVBO);
-    VBO::Unbind();
+    slotPositions.setData(slotVertices);
 }
 void Toolbar::changeSlotPositive() {
     if(slot == 8){
@@ -127,18 +98,12 @@ void Toolbar::changeSlotNegative() {
     changeSlot(slot);
 }
 
-void Toolbar::renderToolbar() const
+void Toolbar::renderToolbar(const Texture& guiTexture) const
 {
-    shader->use();
-    ToolBarVAO->Bind();
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(vertices.size()));
-    VAO::Unbind();
+    gfx::drawUI(toolbarPositions, toolbarUVs, static_cast<int>(vertices.size()), guiTexture);
 }
-void Toolbar::renderSlot() const{
-    shader->use();
-    slotVAO->Bind();
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(slotVertices.size()));
-    VAO::Unbind();
+void Toolbar::renderSlot(const Texture& guiTexture) const{
+    gfx::drawUI(slotPositions, slotUVs, static_cast<int>(slotVertices.size()), guiTexture);
 }
 
 unsigned char Toolbar::getID(const unsigned char _slot) const{
@@ -149,19 +114,13 @@ void Toolbar::setID(const unsigned char id, const unsigned char _slot) {
     toolbarItems[_slot] = id;
 }
 
-void Toolbar::renderItems() const{
-    itemShader->use();
-    itemVAO->Bind();
-    itemIBO->Bind();
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-    VAO::Unbind();
-    IBO::Unbind();
+void Toolbar::renderItems(const Texture& terrainTexture) const{
+    gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
+                   glm::mat4(1.0f), terrainTexture);
 }
 
 void Toolbar::loadItemsRendering() {
     deleteItemBuffers();
-    constexpr auto model = glm::mat4(1.0f);
-    constexpr auto view = glm::mat4(1.0f);
     glm::mat4 scale = glm::scale(glm::mat4(1.0f), glm::vec3(0.0375f, 0.065f, 0.0375f));
     glm::mat4 rotationX = glm::rotate(glm::mat4(1.0f), glm::radians(25.0f), glm::vec3(1.0f,0.0f, 0.0f));
     glm::mat4 rotationY = glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f,1.0f, 0.0f));
@@ -232,64 +191,16 @@ void Toolbar::loadItemsRendering() {
 
 
     }
-    itemShader = new Shader("../resources/shader/itemUI.vs", "../resources/shader/itemUI.fs");
-    itemShader->use();
-
-    GLFWmonitor* primaryMonitor = glfwGetPrimaryMonitor();
-
-    // Get the video mode of the primary monitor
-    const GLFWvidmode* mode = glfwGetVideoMode(primaryMonitor);
-
-    // Calculate the aspect ratio
-    float aspectRatio = static_cast<float>(mode->width) / static_cast<float>(mode->height);
-    glm::mat4 proj = glm::perspective(glm::radians(65.0f), aspectRatio, 0.1f, 100.0f);
-
-    itemShader->setMat4("model", model);
-    itemShader->setMat4("view", view);
-    itemShader->setMat4("projection", proj);
-
-    itemVAO = new VAO();
-    itemVBO = new VBO(itemVertices);
-    itemVAO->Bind();
-    itemVBO->Bind();
-    itemVAO->LinkToVAO(itemShader->getAttribLocation("aPos"), 3, *itemVBO);
-    VBO::Unbind();
-
-    itemUVVBO = new VBO(itemUVCoords);
-    itemVAO->Bind();
-    itemUVVBO->Bind();
-    itemVAO->LinkToVAO(itemShader->getAttribLocation("aTexCoord"), 2, *itemUVVBO);
-    VBO::Unbind();
-
-    itemBrightnessVBO = new VBO(itemBrightness);
-    itemVAO->Bind();
-    itemBrightnessVBO->Bind();
-    itemVAO->LinkToVAO(itemShader->getAttribLocation("aBrightness"), 1, *itemBrightnessVBO);
-    VBO::Unbind();
-
-    itemIBO = new IBO(indices);
+    itemPositions.setData(itemVertices);
+    itemUVs.setData(itemUVCoords);
+    itemBrightnessBuffer.setData(itemBrightness);
+    itemIndices.setData(indices);
 }
 void Toolbar::deleteItemBuffers(){
-    if(itemShader != nullptr){
-        delete itemShader;
-        itemShader = nullptr;
-    }
-    if(itemVAO != nullptr){
-        delete itemVAO;
-        itemVAO = nullptr;
-    }if(itemVBO != nullptr){
-        delete itemVBO;
-        itemVBO = nullptr;
-    }if(itemBrightnessVBO != nullptr){
-        delete itemBrightnessVBO;
-        itemBrightnessVBO = nullptr;
-    }if(itemUVVBO != nullptr){
-        delete itemUVVBO;
-        itemUVVBO = nullptr;
-    }if(itemIBO != nullptr){
-        delete itemIBO;
-        itemIBO = nullptr;
-    }
+    itemPositions = gfx::Buffer();
+    itemUVs = gfx::Buffer();
+    itemBrightnessBuffer = gfx::Buffer();
+    itemIndices = gfx::Buffer();
     indices.clear();
     indexCount = 0;
     itemVertices.clear();

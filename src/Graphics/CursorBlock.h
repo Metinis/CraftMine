@@ -6,22 +6,21 @@
 #define CRAFTMINE_CURSORBLOCK_H
 
 
-#include "Shader.h"
-#include "VAO.h"
-#include "IBO.h"
+#include <cstdint>
+#include <vector>
+#include <glm/glm.hpp>
+#include "Render/Gfx.h"
+#include "Graphics/Texture.h"
 
 class CursorBlock {
 private:
 
-    Shader* itemShader = nullptr;
+    gfx::Buffer itemPositions;
+    gfx::Buffer itemUVs;
+    gfx::Buffer itemBrightnessBuffer;
+    gfx::Buffer itemIndices;
 
-    VAO* itemVAO = nullptr;
-    VBO* itemVBO = nullptr;
-    VBO* itemUVVBO = nullptr;
-    VBO* itemBrightnessVBO = nullptr;
-    IBO* itemIBO = nullptr;
-
-    std::vector<GLuint> indices; //for blocks
+    std::vector<uint32_t> indices; //for blocks
     int indexCount = 0;
 
     std::vector<glm::vec3> itemVertices;
@@ -38,10 +37,10 @@ private:
 public:
     void setScreenDimensions(const int& width, const int& height);
     void loadBlockRendering(unsigned char blockID);
-    void renderBlockOnCursor() const;
+    void renderBlockOnCursor(const Texture& terrainTexture) const;
     void deleteBuffers();
 
-    unsigned char currentBlock;
+    unsigned char currentBlock = 0;
 
     void deleteBufferData();
 

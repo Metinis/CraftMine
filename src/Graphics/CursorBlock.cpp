@@ -10,8 +10,6 @@ void CursorBlock::loadBlockRendering(unsigned char blockID) {
     deleteBufferData();
     currentBlock = blockID;
     if (currentBlock != 0) {
-        auto model = glm::mat4(1.0f);
-        auto view = glm::mat4(1.0f);
         auto blockCenter = glm::vec3(0, 0, 0);
 
         glm::mat4 scale = glm::scale(glm::mat4(1.0f), glm::vec3(0.04f, 0.065f, 0.04f));
@@ -75,45 +73,14 @@ void CursorBlock::loadBlockRendering(unsigned char blockID) {
                 itemUVCoords.push_back(uvCoord);
             }
 
-        itemShader = new Shader("../resources/shader/itemUI.vs", "../resources/shader/itemUI.fs");
-        itemShader->use();
-        // Get the primary monitor
-        GLFWmonitor *primaryMonitor = glfwGetPrimaryMonitor();
-
-        // Get the video mode of the primary monitor
-        const GLFWvidmode *mode = glfwGetVideoMode(primaryMonitor);
-
-        // Calculate the aspect ratio
-        float aspectRatio = static_cast<float>(mode->width) / static_cast<float>(mode->height);
-        glm::mat4 proj = glm::perspective(glm::radians(65.0f), aspectRatio, 0.1f, 100.0f);
-        itemShader->setMat4("model", model);
-        itemShader->setMat4("view", view);
-        itemShader->setMat4("projection", proj);
-
-        itemVAO = new VAO();
-        itemVBO = new VBO(itemVertices);
-        itemVAO->Bind();
-        itemVBO->Bind();
-        itemVAO->LinkToVAO(itemShader->getAttribLocation("aPos"), 3, *itemVBO);
-        itemVBO->Unbind();
-
-        itemUVVBO = new VBO(itemUVCoords);
-        itemVAO->Bind();
-        itemUVVBO->Bind();
-        itemVAO->LinkToVAO(itemShader->getAttribLocation("aTexCoord"), 2, *itemUVVBO);
-        itemUVVBO->Unbind();
-
-        itemBrightnessVBO = new VBO(itemBrightness);
-        itemVAO->Bind();
-        itemBrightnessVBO->Bind();
-        itemVAO->LinkToVAO(itemShader->getAttribLocation("aBrightness"), 1, *itemBrightnessVBO);
-        itemBrightnessVBO->Unbind();
-
-        itemIBO = new IBO(indices);
+        itemPositions.setData(itemVertices);
+        itemUVs.setData(itemUVCoords);
+        itemBrightnessBuffer.setData(itemBrightness);
+        itemIndices.setData(indices);
     }
 }
 
-void CursorBlock::renderBlockOnCursor() const{
+void CursorBlock::renderBlockOnCursor(const Texture& terrainTexture) const{
     // Get mouse position
     const float xNDC = 2.0f * static_cast<float>(mouseX) / static_cast<float>(screenWidth) - 1.0f;
     const float yNDC = 1.0f - 2.0f * static_cast<float>(mouseY) / static_cast<float>(screenHeight);
@@ -122,41 +89,15 @@ void CursorBlock::renderBlockOnCursor() const{
     auto model = glm::mat4(1.0f);
     model = glm::translate(model, glm::vec3(xNDC, yNDC, 0.0f));
 
-    itemShader->use();
-
-    itemShader->setMat4("model", model);
-    itemVAO->Bind();
-    itemIBO->Bind();
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-    itemVAO->Unbind();
-    IBO::Unbind();
+    gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
+                   model, terrainTexture);
 }
 
 void CursorBlock::deleteBuffers() {
-    if (itemShader != nullptr) {
-        delete itemShader;
-        itemShader = nullptr;
-    }
-    if (itemVAO != nullptr) {
-        delete itemVAO;
-        itemVAO = nullptr;
-    }
-    if (itemVBO != nullptr) {
-        delete itemVBO;
-        itemVBO = nullptr;
-    }
-    if (itemBrightnessVBO != nullptr) {
-        delete itemBrightnessVBO;
-        itemBrightnessVBO = nullptr;
-    }
-    if (itemUVVBO != nullptr) {
-        delete itemUVVBO;
-        itemUVVBO = nullptr;
-    }
-    if (itemIBO != nullptr) {
-        delete itemIBO;
-        itemIBO = nullptr;
-    }
+    itemPositions = gfx::Buffer();
+    itemUVs = gfx::Buffer();
+    itemBrightnessBuffer = gfx::Buffer();
+    itemIndices = gfx::Buffer();
 }
 
 void CursorBlock::deleteBufferData() {

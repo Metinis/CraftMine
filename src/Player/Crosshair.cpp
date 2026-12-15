@@ -26,25 +26,10 @@ Crosshair::Crosshair()
             glm::vec2(0.98828125f,  0.01171875f ), // top right
             glm::vec2(0.98828125f, 0.046875f), // bottom right
     };
-    shader = new Shader("../resources/shader/crosshair.vs", "../resources/shader/crosshair.fs");
-    CrosshairVAO = new VAO();
-    CrosshairVBO = new VBO(vertices);
-    shader->use();
-    CrosshairVAO->Bind();
-    CrosshairVBO->Bind();
-    CrosshairVAO->LinkToVAO(shader->getAttribLocation("aPos"), 2, *CrosshairVBO);
-    VBO::Unbind();
-
-    UVVBO = new VBO(UVCoords);
-    CrosshairVAO->Bind();
-    UVVBO->Bind();
-    CrosshairVAO->LinkToVAO(shader->getAttribLocation("aTexCoord"), 2, *UVVBO);
-    VBO::Unbind();
+    positionBuffer.setData(vertices);
+    uvBuffer.setData(UVCoords);
 }
-void Crosshair::renderCrosshair() const
+void Crosshair::renderCrosshair(const Texture& guiTexture) const
 {
-    shader->use();
-    CrosshairVAO->Bind();
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(vertices.size()));
-    VAO::Unbind();
+    gfx::drawUI(positionBuffer, uvBuffer, static_cast<int>(vertices.size()), guiTexture);
 }

@@ -39,6 +39,30 @@ void ChunkMeshGeneration::GenFaces(Chunk &chunk) {
     AddIndices(numTransparentFaces, chunk.chunkData.nonSolidIndices, chunk.chunkData.nonSolidIndexCount);
 }
 
+// Collects the emissive blocks that have at least one uncovered glowing face.
+void ChunkMeshGeneration::FindLights(Chunk &chunk) {
+    const glm::ivec3 directions[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int z = 0; z < Chunk::SIZE; z++) {
+        for (int y = 0; y < Chunk::HEIGHT; y++) {
+            for (int x = 0; x < Chunk::SIZE; x++) {
+                const unsigned char id = chunk.GetBlockID(glm::ivec3(x, y, z));
+                if (!gfx::BlockLights::emitsLight(id)) continue;
+                uint8_t faces = 0;
+                for (int i = 0; i < 6; i++) {
+                    if (gfx::BlockLights::onlyFrontGlows(id) && i != 4) continue;
+                    // Blocks outside of the chunk read as air: shadow rays sort those out.
+                    const unsigned char neighbour = chunk.GetBlockID(glm::ivec3(x, y, z) + directions[i]);
+                    if (neighbour != id && (!Block::isSolid(neighbour) || Block::isTransparent(neighbour))) faces |= 1u << i;
+                }
+                if (faces == 0) continue;
+                const float lowered = Block::isSolid(id) ? 0.0f : 0.2f; // see Block::AddTransformedVertices
+                chunk.chunkData.lights.push_back({glm::vec3(x + chunk.chunkPosition.x * Chunk::SIZE, static_cast<float>(y) - lowered,
+                                                            z + chunk.chunkPosition.y * Chunk::SIZE), faces, id});
+            }
+        }
+    }
+}
+
 void ChunkMeshGeneration::AddFaces(int x, int y, int z, int &numFaces, bool isSolid, Chunk &chunk)
 //checks the isSolid faces and adds them
 {
@@ -193,7 +217,7 @@ void ChunkMeshGeneration::AddEdgeFaces(const glm::ivec3 localBlockPos, int &numF
     }
     else if (!Block::isSolid(blockID) && neighbourBlockID == 0) {
         IntegrateFace(Block::GetFace(face, type, blockWorldPos), false, chunk);
-        numFaces++;
+        numNonSolidFaces++; // transparent face: counts towards the transparent mesh's indices
     }
 }
 
@@ -307,7 +331,7 @@ void ChunkMeshGeneration::IntegrateFace(FaceData faceData, const bool isSolid, C
     }
 }
 
-void ChunkMeshGeneration::AddIndices(int amtFaces, std::vector<GLuint> &indices, GLsizei &_indexCount) {
+void ChunkMeshGeneration::AddIndices(int amtFaces, std::vector<uint32_t> &indices, int &_indexCount) {
     for (int i = 0; i < amtFaces; i++) {
         indices.push_back(0 + _indexCount);
         indices.push_back(1 + _indexCount);

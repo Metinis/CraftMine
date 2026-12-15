@@ -1,6 +1,10 @@
 #ifndef WORLDTHREADING_H
 #define WORLDTHREADING_H
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <queue>
+#include <thread>
 #include <vector>
 #include "World.h"
 #include <unordered_set>
@@ -21,6 +25,10 @@ private:
     static std::mutex mutexLiquidBlocks;
     static std::mutex mutexChunksToGenerate;
 
+    // Wake the worker threads when their queue (guarded by the matching mutex) gets work.
+    static std::condition_variable chunksToLoadDataAdded;
+    static std::condition_variable chunksToGenerateAdded;
+
 
 
     struct ChunkPosHash {
@@ -33,14 +41,32 @@ private:
 
     static void GenerateWorldThread(const World& world);
 
-    static bool CheckForBlocksToBeAdded(Chunk* chunk);
+    // Whether the threads are working on a chunk they took from their queue (guarded by its mutex).
+    static bool chunkThreadBusy;
+    static bool worldGenThreadBusy;
+    static bool stopping; // guarded by the mutexes of both queues
 
 public:
+    // Generating and saving a chunk. Trees are random, so a chunk must not be generated twice: a
+    // host also generates chunks for its guests (see HostServer).
+    static std::mutex mutexGeneration;
+
+    // Moves the blocks waiting for this chunk into it.
+    static bool CheckForBlocksToBeAdded(Chunk* chunk);
+    // The same blocks, without taking them off the list.
+    static std::vector<BlocksToBeAdded> pendingBlocks(glm::ivec2 chunkPosition);
+
+    // Drops all queued work and waits until no thread uses a chunk any more.
+    static void finishWork();
+
     static std::mutex mutexBlocksToBeAddedList;
     static std::vector<BlocksToBeAdded> blocksToBeAddedList;
     static std::queue<glm::ivec2> loadedChunks;	 //sent to main thread to be assigned buffers
 
     static void startThreads(World& world);
+
+    // Before the game exits: the threads must not outlive what they wait for.
+    static void stopThreads();
 
     static void deleteInActiveChunks(World& world, const std::vector<glm::ivec2>& chunksLoading, const std::vector<glm::ivec2>& newActiveChunks, const std::vector<glm::ivec2>& activeChunks);
 

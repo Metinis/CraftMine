@@ -17,8 +17,21 @@ namespace PacketType {
     static const uint8_t C2S_HELLO = 0x01;
     static const uint8_t S2C_HELLO_ACK = 0x02;
     static const uint8_t S2C_REJECT = 0x03;
+    static const uint8_t S2C_PLAYER_JOIN = 0x10;
+    static const uint8_t S2C_PLAYER_LEAVE = 0x11;
+    static const uint8_t S2C_PLAYER_POSITION = 0x12;
+    static const uint8_t C2S_PLAYER_POSITION = 0x13;
+    static const uint8_t C2S_BLOCK_CHANGE = 0x20;
+    static const uint8_t S2C_BLOCK_CHANGE = 0x21;
     static const uint8_t S2C_CHUNK_DATA = 0x30;
     static const uint8_t C2S_REQUEST_CHUNK = 0x31;
+    static const uint8_t C2S_CHAT_MESSAGE = 0x40;
+    static const uint8_t S2C_CHAT_MESSAGE = 0x41;
+    static const uint8_t C2S_ATTACK = 0x50;
+    static const uint8_t S2C_HEALTH_UPDATE = 0x51;
+    static const uint8_t S2C_PLAYER_DIED = 0x52;
+    static const uint8_t S2C_PLAYER_RESPAWN = 0x53;
+    static const uint8_t S2C_TIME = 0x60; // only from hosts inside the game
     static const uint8_t C2S_PING = 0x70;
     static const uint8_t S2C_PONG = 0x71;
 }
@@ -56,6 +69,51 @@ struct ChunkDataPayload {
 struct RequestChunkPayload {
     int32_t chunkX;
     int32_t chunkZ;
+};
+
+struct PlayerJoinPayload {
+    uint32_t playerId;
+    std::string username;
+    float x, y, z, yaw, pitch;
+};
+
+struct PlayerLeavePayload {
+    uint32_t playerId;
+};
+
+struct PlayerPositionPayload {
+    uint32_t playerId;
+    float x, y, z, yaw, pitch;
+};
+
+struct BlockChangePayload {
+    int32_t x, y, z;
+    uint8_t blockId;
+};
+
+struct ChatMessagePayload {
+    uint32_t playerId;
+    std::string username;
+    std::string message;
+};
+
+struct AttackPayload {
+    uint32_t targetId;
+};
+
+struct HealthUpdatePayload {
+    uint32_t playerId;
+    float health;
+};
+
+struct PlayerDiedPayload {
+    uint32_t playerId;
+    uint32_t killerId;
+};
+
+struct PlayerRespawnPayload {
+    uint32_t playerId;
+    float x, y, z;
 };
 
 namespace PacketSerializer {
@@ -129,6 +187,276 @@ inline bool deserializeChunkData(const std::vector<uint8_t>& payload, ChunkDataP
     out.chunkX = static_cast<int32_t>(ntohl(rawX));
     out.chunkZ = static_cast<int32_t>(ntohl(rawZ));
     out.compressedData.assign(payload.begin() + 8, payload.end());
+    return true;
+}
+
+inline std::vector<uint8_t> serializePlayerPosition(float x, float y, float z, float yaw, float pitch) {
+    std::vector<uint8_t> payload(20);
+    uint32_t nx = htonf(x);
+    uint32_t ny = htonf(y);
+    uint32_t nz = htonf(z);
+    uint32_t nYaw = htonf(yaw);
+    uint32_t nPitch = htonf(pitch);
+    std::memcpy(payload.data(), &nx, 4);
+    std::memcpy(payload.data() + 4, &ny, 4);
+    std::memcpy(payload.data() + 8, &nz, 4);
+    std::memcpy(payload.data() + 12, &nYaw, 4);
+    std::memcpy(payload.data() + 16, &nPitch, 4);
+    return payload;
+}
+
+inline std::vector<uint8_t> serializeBlockChange(int32_t x, int32_t y, int32_t z, uint8_t blockId) {
+    std::vector<uint8_t> payload(13);
+    uint32_t nx = htonl(static_cast<uint32_t>(x));
+    uint32_t ny = htonl(static_cast<uint32_t>(y));
+    uint32_t nz = htonl(static_cast<uint32_t>(z));
+    std::memcpy(payload.data(), &nx, 4);
+    std::memcpy(payload.data() + 4, &ny, 4);
+    std::memcpy(payload.data() + 8, &nz, 4);
+    payload[12] = blockId;
+    return payload;
+}
+
+inline bool deserializePlayerJoin(const std::vector<uint8_t>& payload, PlayerJoinPayload& out) {
+    if (payload.size() < 5) return false;
+    uint32_t rawId;
+    std::memcpy(&rawId, payload.data(), 4);
+    out.playerId = ntohl(rawId);
+    uint8_t nameLen = payload[4];
+    if (payload.size() < 5u + nameLen + 20) return false;
+    out.username = std::string(payload.begin() + 5, payload.begin() + 5 + nameLen);
+    size_t offset = 5 + nameLen;
+    uint32_t rawX, rawY, rawZ, rawYaw, rawPitch;
+    std::memcpy(&rawX, payload.data() + offset, 4);
+    std::memcpy(&rawY, payload.data() + offset + 4, 4);
+    std::memcpy(&rawZ, payload.data() + offset + 8, 4);
+    std::memcpy(&rawYaw, payload.data() + offset + 12, 4);
+    std::memcpy(&rawPitch, payload.data() + offset + 16, 4);
+    out.x = ntohf(rawX);
+    out.y = ntohf(rawY);
+    out.z = ntohf(rawZ);
+    out.yaw = ntohf(rawYaw);
+    out.pitch = ntohf(rawPitch);
+    return true;
+}
+
+inline bool deserializePlayerLeave(const std::vector<uint8_t>& payload, PlayerLeavePayload& out) {
+    if (payload.size() < 4) return false;
+    uint32_t rawId;
+    std::memcpy(&rawId, payload.data(), 4);
+    out.playerId = ntohl(rawId);
+    return true;
+}
+
+inline bool deserializePlayerPosition(const std::vector<uint8_t>& payload, PlayerPositionPayload& out) {
+    if (payload.size() < 24) return false;
+    uint32_t rawId;
+    std::memcpy(&rawId, payload.data(), 4);
+    out.playerId = ntohl(rawId);
+    uint32_t rawX, rawY, rawZ, rawYaw, rawPitch;
+    std::memcpy(&rawX, payload.data() + 4, 4);
+    std::memcpy(&rawY, payload.data() + 8, 4);
+    std::memcpy(&rawZ, payload.data() + 12, 4);
+    std::memcpy(&rawYaw, payload.data() + 16, 4);
+    std::memcpy(&rawPitch, payload.data() + 20, 4);
+    out.x = ntohf(rawX);
+    out.y = ntohf(rawY);
+    out.z = ntohf(rawZ);
+    out.yaw = ntohf(rawYaw);
+    out.pitch = ntohf(rawPitch);
+    return true;
+}
+
+inline bool deserializeBlockChange(const std::vector<uint8_t>& payload, BlockChangePayload& out) {
+    if (payload.size() < 13) return false;
+    uint32_t rawX, rawY, rawZ;
+    std::memcpy(&rawX, payload.data(), 4);
+    std::memcpy(&rawY, payload.data() + 4, 4);
+    std::memcpy(&rawZ, payload.data() + 8, 4);
+    out.x = static_cast<int32_t>(ntohl(rawX));
+    out.y = static_cast<int32_t>(ntohl(rawY));
+    out.z = static_cast<int32_t>(ntohl(rawZ));
+    out.blockId = payload[12];
+    return true;
+}
+
+inline std::vector<uint8_t> serializeChatMessage(const std::string& message) {
+    std::vector<uint8_t> payload;
+    payload.push_back(static_cast<uint8_t>(message.size()));
+    payload.insert(payload.end(), message.begin(), message.end());
+    return payload;
+}
+
+inline bool deserializeChatMessage(const std::vector<uint8_t>& payload, ChatMessagePayload& out) {
+    if (payload.size() < 6) return false;
+    uint32_t rawId;
+    std::memcpy(&rawId, payload.data(), 4);
+    out.playerId = ntohl(rawId);
+    uint8_t nameLen = payload[4];
+    if (payload.size() < 5u + nameLen + 1) return false;
+    out.username = std::string(payload.begin() + 5, payload.begin() + 5 + nameLen);
+    size_t offset = 5 + nameLen;
+    uint8_t msgLen = payload[offset];
+    if (payload.size() < offset + 1 + msgLen) return false;
+    out.message = std::string(payload.begin() + offset + 1, payload.begin() + offset + 1 + msgLen);
+    return true;
+}
+
+inline std::vector<uint8_t> serializeAttack(uint32_t targetId) {
+    std::vector<uint8_t> payload(4);
+    uint32_t nId = htonl(targetId);
+    std::memcpy(payload.data(), &nId, 4);
+    return payload;
+}
+
+inline bool deserializeHealthUpdate(const std::vector<uint8_t>& payload, HealthUpdatePayload& out) {
+    if (payload.size() < 8) return false;
+    uint32_t rawId, rawH;
+    std::memcpy(&rawId, payload.data(), 4);
+    std::memcpy(&rawH, payload.data() + 4, 4);
+    out.playerId = ntohl(rawId);
+    out.health = ntohf(rawH);
+    return true;
+}
+
+inline bool deserializePlayerDied(const std::vector<uint8_t>& payload, PlayerDiedPayload& out) {
+    if (payload.size() < 8) return false;
+    uint32_t rawPlayer, rawKiller;
+    std::memcpy(&rawPlayer, payload.data(), 4);
+    std::memcpy(&rawKiller, payload.data() + 4, 4);
+    out.playerId = ntohl(rawPlayer);
+    out.killerId = ntohl(rawKiller);
+    return true;
+}
+
+inline bool deserializePlayerRespawn(const std::vector<uint8_t>& payload, PlayerRespawnPayload& out) {
+    if (payload.size() < 16) return false;
+    uint32_t rawId, rawX, rawY, rawZ;
+    std::memcpy(&rawId, payload.data(), 4);
+    std::memcpy(&rawX, payload.data() + 4, 4);
+    std::memcpy(&rawY, payload.data() + 8, 4);
+    std::memcpy(&rawZ, payload.data() + 12, 4);
+    out.playerId = ntohl(rawId);
+    out.x = ntohf(rawX);
+    out.y = ntohf(rawY);
+    out.z = ntohf(rawZ);
+    return true;
+}
+
+// Packets only a host sends or reads (the same layouts as craftmine-server).
+inline void appendU32(std::vector<uint8_t>& payload, const uint32_t value) {
+    for (int shift = 24; shift >= 0; shift -= 8) payload.push_back(static_cast<uint8_t>(value >> shift));
+}
+
+inline void appendFloat(std::vector<uint8_t>& payload, const float value) {
+    uint32_t raw;
+    std::memcpy(&raw, &value, sizeof(float));
+    appendU32(payload, raw);
+}
+
+inline void appendString(std::vector<uint8_t>& payload, const std::string& text) {
+    const size_t length = text.size() < 255 ? text.size() : 255;
+    payload.push_back(static_cast<uint8_t>(length));
+    payload.insert(payload.end(), text.begin(), text.begin() + static_cast<std::ptrdiff_t>(length));
+}
+
+// A player id followed by floats.
+inline std::vector<uint8_t> serializeId(const uint32_t playerId, const std::vector<float>& values = {}) {
+    std::vector<uint8_t> payload;
+    appendU32(payload, playerId);
+    for (const float value : values) appendFloat(payload, value);
+    return payload;
+}
+
+inline std::vector<uint8_t> serializeReject(const std::string& reason) {
+    std::vector<uint8_t> payload;
+    appendString(payload, reason);
+    return payload;
+}
+
+inline std::vector<uint8_t> serializePlayerJoin(const PlayerJoinPayload& join) {
+    std::vector<uint8_t> payload;
+    appendU32(payload, join.playerId);
+    appendString(payload, join.username);
+    for (const float value : {join.x, join.y, join.z, join.yaw, join.pitch}) appendFloat(payload, value);
+    return payload;
+}
+
+inline std::vector<uint8_t> serializeServerChatMessage(const uint32_t playerId, const std::string& username, const std::string& message) {
+    std::vector<uint8_t> payload;
+    appendU32(payload, playerId);
+    appendString(payload, username);
+    appendString(payload, message);
+    return payload;
+}
+
+inline std::vector<uint8_t> serializePlayerDied(const uint32_t playerId, const uint32_t killerId) {
+    std::vector<uint8_t> payload;
+    appendU32(payload, playerId);
+    appendU32(payload, killerId);
+    return payload;
+}
+
+inline std::vector<uint8_t> serializeChunkData(const int32_t chunkX, const int32_t chunkZ, const std::vector<uint8_t>& compressed) {
+    std::vector<uint8_t> payload;
+    payload.reserve(8 + compressed.size());
+    appendU32(payload, static_cast<uint32_t>(chunkX));
+    appendU32(payload, static_cast<uint32_t>(chunkZ));
+    payload.insert(payload.end(), compressed.begin(), compressed.end());
+    return payload;
+}
+
+inline std::vector<uint8_t> serializeTime(const float time, const bool running) {
+    std::vector<uint8_t> payload;
+    appendFloat(payload, time);
+    payload.push_back(running ? 1 : 0);
+    return payload;
+}
+
+inline bool deserializeTime(const std::vector<uint8_t>& payload, float& time, bool& running) {
+    if (payload.size() < 5) return false;
+    uint32_t raw;
+    std::memcpy(&raw, payload.data(), 4);
+    time = ntohf(raw);
+    running = payload[4] != 0;
+    return true;
+}
+
+inline bool deserializeHello(const std::vector<uint8_t>& payload, HelloPayload& out) {
+    if (payload.empty() || payload.size() < 1u + payload[0]) return false;
+    out.username = std::string(payload.begin() + 1, payload.begin() + 1 + payload[0]);
+    return true;
+}
+
+inline bool deserializeRequestChunk(const std::vector<uint8_t>& payload, RequestChunkPayload& out) {
+    if (payload.size() < 8) return false;
+    uint32_t rawX, rawZ;
+    std::memcpy(&rawX, payload.data(), 4);
+    std::memcpy(&rawZ, payload.data() + 4, 4);
+    out.chunkX = static_cast<int32_t>(ntohl(rawX));
+    out.chunkZ = static_cast<int32_t>(ntohl(rawZ));
+    return true;
+}
+
+// The client's packet: without the player id.
+inline bool deserializeOwnPosition(const std::vector<uint8_t>& payload, PlayerPositionPayload& out) {
+    if (payload.size() < 20) return false;
+    std::vector<uint8_t> withId(4, 0);
+    withId.insert(withId.end(), payload.begin(), payload.end());
+    return deserializePlayerPosition(withId, out);
+}
+
+inline bool deserializeOwnChatMessage(const std::vector<uint8_t>& payload, std::string& message) {
+    if (payload.empty() || payload.size() < 1u + payload[0]) return false;
+    message = std::string(payload.begin() + 1, payload.begin() + 1 + payload[0]);
+    return true;
+}
+
+inline bool deserializeAttack(const std::vector<uint8_t>& payload, AttackPayload& out) {
+    if (payload.size() < 4) return false;
+    uint32_t rawId;
+    std::memcpy(&rawId, payload.data(), 4);
+    out.targetId = ntohl(rawId);
     return true;
 }
 

@@ -1,17 +1,17 @@
+#include <filesystem>
 #include <unordered_set>
 #include "Chunk.h"
 #include "World.h"
 #include "ChunkGeneration.h"
 #include "Frustum.h"
 #include "Player/Player.h"
-#include "Network/NetworkClient.h"
+#include "Network/Connection.h"
 #include "Network/PacketTypes.h"
 #include "zlib.h"
 
 
 World::World(Camera& _camera, SceneRenderer& _scene, Player& _player) : camera(_camera), scene(_scene), player(_player)
 {
-    loadDataFromFile();
     World::viewDistance = 6;
     playerChunkPos = glm::ivec2((player.position).x / Chunk::SIZE, (player.position).z / Chunk::SIZE); //used for priority queues, chunks closest have priority
 
@@ -44,7 +44,9 @@ void World::UpdateViewDistance(const glm::ivec2& cameraChunkPos)
             //if chunk doesn't exist, add it to thread queue for data generation
             if (chunks[x + SIZE * z] == nullptr || (!chunks[x + SIZE * z]->generatedBlockData && !chunks[x + SIZE * z]->inThread))
             {
-                chunks[x + SIZE * z] = new Chunk(glm::vec2(x, z), *this);
+                // On a server this may be a chunk that is still on its way: keep it.
+                if (chunks[x + SIZE * z] == nullptr || !remoteWorld)
+                    chunks[x + SIZE * z] = new Chunk(glm::vec2(x, z), *this);
                 generateChunks.push_back((chunks[x + SIZE * z]->chunkPosition));
             }
             else if((chunks[x + SIZE * z]->generatedBuffData && !chunks[x + SIZE * z]->inThread) ||
@@ -66,11 +68,11 @@ void World::UpdateViewDistance(const glm::ivec2& cameraChunkPos)
     std::sort(generateChunks.begin(), generateChunks.end(), compareChunks);
     std::sort(chunksLoading.begin(), chunksLoading.end(), compareChunks);
 
-    if (multiplayerMode && networkClient != nullptr) {
+    if (remoteWorld && connection != nullptr) {
         for (size_t i = 0; i < generateChunks.size(); i++) {
             const glm::ivec2& pos = generateChunks[i];
             std::vector<uint8_t> payload = PacketSerializer::serializeRequestChunk(pos.x, pos.y);
-            networkClient->sendPacket(PacketType::C2S_REQUEST_CHUNK, payload);
+            connection->sendPacket(PacketType::C2S_REQUEST_CHUNK, payload);
         }
     } else {
         WorldThreading::setChunksToGenerate(generateChunks);
@@ -80,9 +82,59 @@ void World::UpdateViewDistance(const glm::ivec2& cameraChunkPos)
     activeChunks.clear();
     activeChunks = newActiveChunks;
 
-    saveBlocksToBeAddedToFile();
+    if (savingEnabled) saveBlocksToBeAddedToFile();
+}
+void World::openLocal() {
+    close();
+    std::error_code error;
+    std::filesystem::create_directories("../save/chunkData", error);
+    loadDataFromFile();
+    savingEnabled = true;
+}
+void World::joinServer(Connection* server) {
+    close();
+    remoteWorld = true;
+    connection = server;
+}
+void World::close() {
+    WorldThreading::finishWork();
+    if (savingEnabled) saveBlocksToBeAddedToFile();
+    savingEnabled = false;
+    remoteWorld = false;
+    connection = nullptr;
+
+    for (Chunk*& chunk : chunks) {
+        if (chunk != nullptr) gfx::backend().setChunkBlocks(chunk->chunkPosition, nullptr);
+        delete chunk;
+        chunk = nullptr;
+    }
+    activeChunks.clear();
+    liquidToBeChecked.clear();
+    ++lightsVersion;
+    std::lock_guard<std::mutex> lock(WorldThreading::mutexBlocksToBeAddedList);
+    WorldThreading::blocksToBeAddedList.clear();
+}
+void World::applyPendingBlocks(const glm::ivec2 chunkPos) const {
+    Chunk* chunk = GetChunk(chunkPos);
+    if (chunk != nullptr && chunk->generatedBlockData && !WorldThreading::pendingBlocks(chunkPos).empty()) {
+        WorldThreading::updateLoadData(chunk);
+    }
+}
+void World::requestMissingChunks() const {
+    if (!remoteWorld || connection == nullptr) return;
+    const glm::ivec2 center = playerChunkPos;
+    for (int x = std::max(center.x - viewDistance, 0); x < std::min(center.x + viewDistance, SIZE); ++x) {
+        for (int z = std::max(center.y - viewDistance, 0); z < std::min(center.y + viewDistance, SIZE); ++z) {
+            const Chunk* chunk = GetChunk(x, z);
+            if (chunk == nullptr || !chunk->generatedBlockData) {
+                connection->sendPacket(PacketType::C2S_REQUEST_CHUNK, PacketSerializer::serializeRequestChunk(x, z));
+            }
+        }
+    }
 }
 void World::deleteChunk(const glm::ivec2 pos) {
+    if (const Chunk* chunk = chunks[pos.x + SIZE * pos.y]; chunk != nullptr && !chunk->lights.empty()) ++lightsVersion;
+    gfx::backend().setChunkBlocks(pos, nullptr);
     delete chunks[pos.x + SIZE * pos.y];
     chunks[pos.x + SIZE * pos.y] = nullptr;
 }
@@ -99,6 +151,9 @@ void World::receiveServerChunk(int cx, int cz, const std::vector<uint8_t>& compr
         chunks[cx + SIZE * cz] = chunk;
     }
 
+    // Late answer to a repeated request: don't undo block changes made since.
+    if (chunk->generatedBlockData) return;
+
     uLongf decompressedSize = sizeof(chunk->blockIDs);
     int result = uncompress(chunk->blockIDs, &decompressedSize,
                             compressedData.data(), static_cast<uLong>(compressedData.size()));
@@ -110,8 +165,6 @@ void World::receiveServerChunk(int cx, int cz, const std::vector<uint8_t>& compr
     chunk->generatedBlockData = true;
 
     WorldThreading::updateLoadData(chunk);
-
-    std::cout << "[World] Received server chunk (" << cx << ", " << cz << ")" << std::endl;
 }
 
 void World::GenerateChunkBuffers(std::vector<Chunk*>& addedChunks)
@@ -224,7 +277,7 @@ bool World::RaycastBlockPos(const glm::vec3& rayOrigin, const glm::vec3& rayDire
 
     return false;
 }
-void World::PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const{
+bool World::PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const{
     glm::ivec3 localPos;
     glm::ivec3 lastEmptyPos;
     Chunk* currentChunk;
@@ -235,15 +288,45 @@ void World::PlaceBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirectio
 
         if(currentChunk->generatedBlockData) {
             currentChunk->SetBlock(lastEmptyPos, player.getBlockID());
+            lastEditTime = glfwGetTime();
+            sendBlockChange(*currentChunk, lastEmptyPos, static_cast<uint8_t>(player.getBlockID()));
             //ChunkLighting::addLightingValues(*currentChunk);
             if(player.getBlockID() == 5) {
                 ChunkGeneration::UpdateWater(*currentChunk, lastEmptyPos);
             }
             WorldThreading::updateLoadData(currentChunk);
+            return true;
         }
     }
+    return false;
 }
-void World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const{
+void World::sendBlockChange(const Chunk& chunk, const glm::ivec3 localPos, const uint8_t blockID) const {
+    if (connection == nullptr) return;
+    connection->sendPacket(PacketType::C2S_BLOCK_CHANGE, PacketSerializer::serializeBlockChange(
+        localPos.x + chunk.chunkPosition.x * Chunk::SIZE, localPos.y,
+        localPos.z + chunk.chunkPosition.y * Chunk::SIZE, blockID));
+}
+void World::applyServerBlockChange(const glm::ivec3 pos, const unsigned char blockID) const {
+    if (pos.x < 0 || pos.y < 0 || pos.y >= Chunk::HEIGHT || pos.z < 0) return;
+    const glm::ivec2 chunkPos(pos.x / Chunk::SIZE, pos.z / Chunk::SIZE);
+    const glm::ivec3 localPos(pos.x % Chunk::SIZE, pos.y, pos.z % Chunk::SIZE);
+    Chunk* chunk = GetChunk(chunkPos);
+    if (chunk == nullptr || !chunk->generatedBlockData) return;
+    chunk->SetBlock(localPos, blockID);
+    lastEditTime = glfwGetTime();
+    WorldThreading::updateLoadData(chunk);
+
+    // Faces of the neighbours at the chunk border may have become visible.
+    auto updateNeighbour = [&](const glm::ivec2 offset) {
+        Chunk* neighbour = GetChunk(chunkPos + offset);
+        if (neighbour != nullptr && neighbour->generatedBlockData) WorldThreading::updateLoadData(neighbour);
+    };
+    if (localPos.x == 0) updateNeighbour({-1, 0});
+    if (localPos.x == Chunk::SIZE - 1) updateNeighbour({1, 0});
+    if (localPos.z == 0) updateNeighbour({0, -1});
+    if (localPos.z == Chunk::SIZE - 1) updateNeighbour({0, 1});
+}
+bool World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirection) const{
 
     glm::ivec3 localPos;
     Chunk* currentChunk;
@@ -258,7 +341,8 @@ void World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirectio
         else {
             currentChunk->SetBlock(localPos, 0);
         }
-
+        sendBlockChange(*currentChunk, localPos, 0);
+        lastEditTime = glfwGetTime();
 
         //ChunkLighting::recalculateLightWithNeighbours(*currentChunk);
 
@@ -285,8 +369,9 @@ void World::BreakBlocks(const glm::vec3& rayOrigin, const glm::vec3& rayDirectio
         {
             WorldThreading::updateLoadData(tempChunk2);
         }
+        return true;
     }
-
+    return false;
 }
 
 void World::LoadThreadDataToMain()
@@ -298,7 +383,7 @@ void World::LoadThreadDataToMain()
     }
 }
 void World::sortChunks(){
-    //sort active chunks by farthest from the player in front -> for transparency
+    //sort active chunks by farthest from the player in front
     CompareChunks compareChunks;
     compareChunks._playerChunkPos = playerChunkPos;
     std::sort(activeChunks.begin(), activeChunks.end(), compareChunks);
@@ -309,118 +394,19 @@ void World::sortChunks(const glm::vec3 pos){
     compareChunks._playerChunkPos = pos;
     std::sort(activeChunks.begin(), activeChunks.end(), compareChunks);
 }
-void World::sortTransparentFaces() const{
-    if(player.chunkPosition.x > 0 && player.chunkPosition.x < World::SIZE && player.chunkPosition.y > 0 && player.chunkPosition.y < World::SIZE) {
-        const Chunk *currentChunk = GetChunk(static_cast<int>(playerChunkPos.x),static_cast<int>(playerChunkPos.y));
-        if(currentChunk != nullptr) {
-
-            //when moving inbetween chunks, sort surrounding chunks
-            if (player.chunkPosition.x != currentChunk->chunkPosition.x ||
-                player.chunkPosition.y != currentChunk->chunkPosition.y) {
-                for (int x = (int) player.chunkPosition.x - 2;
-                     x < (int) player.chunkPosition.x + 2 && x > 0 && x < World::SIZE; x++) {
-                    for (int z = (int) player.chunkPosition.y - 2;
-                         z < (int) player.chunkPosition.y + 2 && z > 0 && z < World::SIZE; z++) {
-                        const Chunk *currentChunkToSort = GetChunk(x, z);
-                        if (currentChunkToSort != nullptr && !currentChunkToSort->inThread &&
-                            currentChunkToSort->generatedBuffData) {
-
-                            WorldThreading::addToLoadedChunks(currentChunkToSort);
-                        }
-                    }
-                }
-            }
-                //else sort the current chunk the player is in every time you move a block
-            else {
-                if (!currentChunk->inThread &&
-                    glm::round(player.lastPosition) != glm::round(player.position) && currentChunk->generatedBuffData)
-                    //only sort if block pos has changes hence round
-                {
-                    WorldThreading::addToLoadedChunks(currentChunk);
-                }
-            }
-            player.chunkPosition = currentChunk->chunkPosition;
-        }
-    }
-}
-//default way to render
-void World::renderChunksToNormalShaders() const
-{
-    for (const glm::ivec2 &chunkPos : activeChunks) {
-        const Chunk* chunk = GetChunk(chunkPos);
-
-        if (chunk != nullptr) {
-            {
-                if (chunk->chunkHasMeshes && chunk->mesh != nullptr &&
-                chunk->transparentMesh != nullptr && chunk->mesh->loadedData &&
-                chunk->transparentMesh->loadedData &&
-                !chunk->toBeDeleted) {
-                    if(Frustum::isChunkInFrustum(chunk->getChunkMinBounds(), chunk->getChunkMaxBounds(), frustum)){
-
-                        SceneRenderer::renderMesh(*chunk->transparentMesh, *scene.transparentShader);
-                        SceneRenderer::renderMesh(*chunk->mesh, *scene.shader);
-                    }
-                }
-            }
-        }
-    }
-}
-void World::renderTransparentMeshes(Shader& shader) const{
-    for (const glm::ivec2 &chunkPos : activeChunks) {
-        const Chunk* chunk = GetChunk(chunkPos);
-        if(chunk != nullptr) {
-            if (chunk->chunkHasMeshes && chunk->transparentMesh != nullptr &&
-            chunk->transparentMesh->loadedData && !chunk->toBeDeleted) {
-
-                if(Frustum::isChunkInFrustum(chunk->getChunkMinBounds(), chunk->getChunkMaxBounds(), frustum))
-                    SceneRenderer::renderMesh(*chunk->transparentMesh, shader);
-            }
-        }
-    }
-}
-void World::renderChunksToShader(Shader& shader) const
-{
-    for (const glm::ivec2 &chunkPos : activeChunks) {
-        const Chunk* chunk = GetChunk(chunkPos);
-        if(chunk != nullptr) {
-            if (chunk->chunkHasMeshes && chunk->mesh != nullptr && chunk->mesh->loadedData &&
-            !chunk->toBeDeleted) {
-                if(Frustum::isChunkInFrustum(chunk->getChunkMinBounds(), chunk->getChunkMaxBounds(), frustum)) {
-
-
-
-                    SceneRenderer::renderMesh(*chunk->transparentMesh, shader);
-                    SceneRenderer::renderMesh(*chunk->mesh, shader);
-                }
-
-            }
-        }
-    }
-}
-void World::renderChunksToShadow(Shader& shader) const {
-    for (const glm::ivec2 &chunkPos : activeChunks) {
-        const Chunk* chunk = GetChunk(chunkPos);
-        if(chunk != nullptr) {
-            if (chunk->chunkHasMeshes && chunk->mesh != nullptr && chunk->mesh->loadedData &&
-            !chunk->toBeDeleted) {
-
-                if(Frustum::isChunkInFrustum(chunk->getChunkMinBounds(), chunk->getChunkMaxBounds(), frustum)) {
-
-                    SceneRenderer::renderMesh(*chunk->mesh, shader);
-
-                    SceneRenderer::renderMesh(*chunk->transparentMesh, shader);
-
-                }
-            }
-        }
-    }
+bool World::isChunkVisible(const Chunk& chunk) const {
+    const glm::vec3 minB = chunk.getChunkMinBounds();
+    const glm::vec3 maxB = chunk.getChunkMaxBounds();
+    // Past the end of the fog everything has exactly the sky color.
+    const glm::vec3 closest = glm::clamp(camera.position, minB, maxB);
+    if (glm::distance(camera.position, closest) >= scene.getFogEnd()) return false;
+    return Frustum::isChunkInFrustum(minB, maxB, frustum);
 }
 
 void World::update()
 {
-    frustum = Frustum::createFrustumFromCamera(camera, (float)(16.0f/9.0f), 65.0f, 0.1f, 1000.0f);
-
-    sortTransparentFaces();
+    frustum = Frustum::createFrustumFromCamera(camera, static_cast<float>(gfx::drawableWidth()) / static_cast<float>(gfx::drawableHeight()),
+                                               SceneRenderer::cameraFovY, SceneRenderer::cameraNearPlane, SceneRenderer::cameraFarPlane);
 
     scene.updateShaders();
     //changes global texture every second that passes
@@ -429,6 +415,8 @@ void World::update()
     LoadThreadDataToMain();
 
     sortChunks();
+
+    player.chunkPosition = playerChunkPos;
 }
 
 void World::updateTick() {
@@ -453,7 +441,9 @@ void World::updateTick() {
             }
             if(currentChunk->generatedBlockData) {
 
-                currentChunk->SetBlock(block.localPosition, block.blockID);
+                currentChunk->SetBlock(block.localPosition, block.blockID, false);
+                // Water flows in the game of the player who placed it; the others get every block.
+                sendBlockChange(*currentChunk, block.localPosition, block.blockID);
                 ChunkGeneration::UpdateWater(*currentChunk, block.localPosition);
                 if(std::find(updatedChunks.begin(), updatedChunks.end(), currentChunk->chunkPosition) == updatedChunks.end()) {
                     updatedChunks.push_back(currentChunk->chunkPosition);
@@ -462,23 +452,92 @@ void World::updateTick() {
         }
         for(const glm::ivec2 chunkPos : updatedChunks) {
             Chunk* currentChunk = GetChunk(chunkPos);
+            currentChunk->saveData();
             WorldThreading::updateLoadData(currentChunk);
         }
     }
 }
 
-void World::renderSolidMeshes(Shader &shader) const{
-    for (const glm::ivec2 chunkPos : activeChunks) {
-        const Chunk* chunk = GetChunk(chunkPos);
-        if(chunk != nullptr) {
-                if (chunk->chunkHasMeshes && chunk->mesh != nullptr && chunk->mesh->loadedData && 
-                    !chunk->toBeDeleted) {
-
-                    if(Frustum::isChunkInFrustum(chunk->getChunkMinBounds(), chunk->getChunkMaxBounds(), frustum))
-                        SceneRenderer::renderMesh(*chunk->mesh, shader);
-                }
+void World::renderMeshes(const gfx::ChunkLayer layer) const{
+    // activeChunks is sorted far to near; draw near to far so hidden pixels are rejected early.
+    for (auto it = activeChunks.rbegin(); it != activeChunks.rend(); ++it) {
+        const Chunk* chunk = GetChunk(*it);
+        if (chunk == nullptr || !chunk->chunkHasMeshes || chunk->toBeDeleted || !isChunkVisible(*chunk)) {
+            continue;
+        }
+        auto render = [&](Mesh* mesh, const Mesh::Part part) {
+            if (mesh != nullptr && mesh->loadedData) mesh->render(part, camera.position);
+        };
+        switch (layer) {
+            case gfx::ChunkLayer::Opaque:
+                render(chunk->mesh, Mesh::Part::Opaque);
+                render(chunk->transparentMesh, Mesh::Part::Opaque); // lava
+                break;
+            case gfx::ChunkLayer::Cutout:
+                render(chunk->mesh, Mesh::Part::AlphaTested);
+                break;
+            case gfx::ChunkLayer::Water:
+                render(chunk->transparentMesh, Mesh::Part::AlphaTested);
+                break;
         }
     }
+}
+bool World::isWaterVisible() const {
+    for (const glm::ivec2 chunkPos : activeChunks) {
+        const Chunk* chunk = GetChunk(chunkPos);
+        if (chunk != nullptr && !chunk->toBeDeleted && chunk->transparentMesh != nullptr &&
+            chunk->transparentMesh->has(Mesh::Part::AlphaTested) && isChunkVisible(*chunk)) {
+            return true;
+        }
+    }
+    return false;
+}
+std::vector<LightSource> World::collectLights() const {
+    std::vector<LightSource> lights;
+    for (const glm::ivec2 pos : activeChunks) {
+        const Chunk* chunk = GetChunk(pos);
+        if (chunk != nullptr) lights.insert(lights.end(), chunk->lights.begin(), chunk->lights.end());
+    }
+    return lights;
+}
+float World::skyVisibility(const glm::vec3& position) const {
+    static const std::vector<glm::vec3> directions = [] {
+        std::vector<glm::vec3> d{glm::vec3(0, 1, 0)};
+        for (const glm::vec2 ring : {glm::vec2(0.5f, 0.0f), glm::vec2(1.2f, 0.4f)}) {
+            for (int i = 0; i < 6; ++i) {
+                const float angle = static_cast<float>(i) * 1.0472f + ring.y;
+                d.push_back(glm::normalize(glm::vec3(std::cos(angle) * ring.x, 1.0f, std::sin(angle) * ring.x)));
+            }
+        }
+        return d;
+    }();
+    int open = 0;
+    for (const glm::vec3& d : directions) open += isSunlit(position, d) ? 1 : 0;
+    return static_cast<float>(open) / static_cast<float>(directions.size());
+}
+bool World::isVisible(const glm::vec3& from, const glm::vec3& to) const {
+    const float length = glm::distance(from, to);
+    const glm::ivec3 first = glm::round(from), last = glm::round(to);
+    for (float t = 0.25f; t < length; t += 0.25f) {
+        const glm::ivec3 block = glm::round(glm::mix(from, to, t / length));
+        if (block == first || block == last) continue;
+        if (block.x < 0 || block.z < 0) return true;
+        const Chunk* chunk = GetChunk(block.x / Chunk::SIZE, block.z / Chunk::SIZE);
+        if (chunk != nullptr && chunk->generatedBlockData &&
+            Block::isSolid(chunk->GetBlockID(glm::ivec3(block.x % Chunk::SIZE, block.y, block.z % Chunk::SIZE)))) return false;
+    }
+    return true;
+}
+bool World::isSunlit(glm::vec3 position, const glm::vec3& sunDirection) const {
+    constexpr float step = 0.5f;
+    for (; position.y < static_cast<float>(Chunk::HEIGHT); position += sunDirection * step) {
+        const glm::ivec3 block = glm::round(position);
+        if (block.x < 0 || block.z < 0) return true;
+        const Chunk* chunk = GetChunk(block.x / Chunk::SIZE, block.z / Chunk::SIZE);
+        if (chunk == nullptr || !chunk->generatedBlockData) return true;
+        if (Block::isSolid(chunk->GetBlockID(glm::ivec3(block.x % Chunk::SIZE, block.y, block.z % Chunk::SIZE)))) return false;
+    }
+    return true;
 }
 void World::loadDataFromFile() {
 

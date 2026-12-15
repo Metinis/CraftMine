@@ -2,69 +2,40 @@
 
 #include "World.h"
 
-bool Frustum::isChunkInFrustum(const glm::vec3& minCorner, const glm::vec3& maxCorner, const FrustumPlanes& frumstumPlanes) {
-    const std::array<glm::vec3, 8> corners = {
-        glm::vec3(minCorner.x, minCorner.y, minCorner.z), // Bottom-left-near
-        glm::vec3(maxCorner.x, minCorner.y, minCorner.z), // Bottom-right-near
-        glm::vec3(minCorner.x, maxCorner.y, minCorner.z), // Top-left-near
-        glm::vec3(maxCorner.x, maxCorner.y, minCorner.z), // Top-right-near
-        glm::vec3(minCorner.x, minCorner.y, maxCorner.z), // Bottom-left-far
-        glm::vec3(maxCorner.x, minCorner.y, maxCorner.z), // Bottom-right-far
-        glm::vec3(minCorner.x, maxCorner.y, maxCorner.z), // Top-left-far
-        glm::vec3(maxCorner.x, maxCorner.y, maxCorner.z)  // Top-right-far
-    };
-
-    // Check corners first
-    for (const auto& corner : corners) {
-        if (isPointInFrustum(corner, frumstumPlanes)) {
-            return true; // Chunk is visible if any corner is inside
-        }
+bool Frustum::isChunkInFrustum(const glm::vec3& minCorner, const glm::vec3& maxCorner, const FrustumPlanes& frustum) {
+    // Plane normals point inwards: the box is outside if even its corner furthest along
+    // the normal lies behind the plane.
+    for (const Plane* plane : {&frustum.nearFace, &frustum.leftFace, &frustum.rightFace,
+                               &frustum.topFace, &frustum.bottomFace, &frustum.farFace}) {
+        const glm::vec3 corner(plane->normal.x > 0.0f ? maxCorner.x : minCorner.x,
+                               plane->normal.y > 0.0f ? maxCorner.y : minCorner.y,
+                               plane->normal.z > 0.0f ? maxCorner.z : minCorner.z);
+        if (plane->getSignedDistanceToPlane(corner) < 0.0f) return false;
     }
-
-
-    for (int x = static_cast<int>(minCorner.x); x <= static_cast<int>(maxCorner.x); x += 4) { // Adjust step size for accuracy
-        for (int y = static_cast<int>(minCorner.y); y <= static_cast<int>(maxCorner.y); y += 4) {
-            for (int z = static_cast<int>(minCorner.z); z <= static_cast<int>(maxCorner.z); z += 4) {
-                glm::vec3 point(x, y, z);
-                if (isPointInFrustum(point, frumstumPlanes)) {
-                    return true; // At least one point inside the chunk is visible
-                }
-            }
-        }
-    }
-
-    return false; // No points are visible
+    return true;
 }
-bool Frustum::isPointInFrustum(const glm::vec3& point, const FrustumPlanes& frustum) {
 
-    if (frustum.topFace.getSignedDistanceToPlane(point) > 0 &&
-        frustum.bottomFace.getSignedDistanceToPlane(point) > 0 &&
-        frustum.rightFace.getSignedDistanceToPlane(point) > 0 &&
-        frustum.leftFace.getSignedDistanceToPlane(point) > 0 &&
-        frustum.farFace.getSignedDistanceToPlane(point) > 0 &&
-        frustum.nearFace.getSignedDistanceToPlane(point) > 0) {
-        return true;
-    }
-
-    return false;}
-Frustum::FrustumPlanes Frustum::createFrustumFromCamera(const Camera& cam, float aspect, float fovY,
+Frustum::FrustumPlanes Frustum::createFrustumFromCamera(const Camera& cam, float aspect, float fovYDegrees,
                                                                 float zNear, float zFar)
 {
     FrustumPlanes     frustum;
-    const float halfVSide = zFar * tanf(fovY * .5f);
+    const float halfVSide = zFar * tanf(glm::radians(fovYDegrees) * .5f);
     const float halfHSide = halfVSide * aspect;
     const glm::vec3 frontMultFar = zFar * cam.Front;
+    // Same basis as glm::lookAt in Camera::GetViewMatrix.
+    const glm::vec3 right = glm::normalize(glm::cross(cam.Front, cam.Up));
+    const glm::vec3 up = glm::cross(right, cam.Front);
 
     frustum.nearFace = { cam.position + zNear * cam.Front, cam.Front };
     frustum.farFace = { cam.position + frontMultFar, -cam.Front };
     frustum.rightFace = { cam.position,
-                            glm::cross(frontMultFar - cam.Right * halfHSide, cam.Up) };
+                            glm::cross(frontMultFar - right * halfHSide, up) };
     frustum.leftFace = { cam.position,
-                            glm::cross(cam.Up,frontMultFar + cam.Right * halfHSide) };
+                            glm::cross(up,frontMultFar + right * halfHSide) };
     frustum.topFace = { cam.position,
-                            glm::cross(cam.Right, frontMultFar - cam.Up * halfVSide) };
+                            glm::cross(right, frontMultFar - up * halfVSide) };
     frustum.bottomFace = { cam.position,
-                            glm::cross(frontMultFar + cam.Up * halfVSide, cam.Right) };
+                            glm::cross(frontMultFar + up * halfVSide, right) };
 
     return frustum;
 }

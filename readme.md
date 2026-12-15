@@ -1,6 +1,7 @@
 ## Welcome
 This is my first c++ project. I've started this to learn c++ and improve my
-OpenGL skills.
+graphics programming skills. It started on OpenGL and now renders with Metal on
+macOS and with Vulkan on Linux and Windows, both ray traced.
 
 Feel free to comment on what you don't like or like, and I'll try to improve.
 
@@ -8,7 +9,7 @@ Currently, been working on it in and out for ~5 months when I find free time.
 
 ## The Game
 The game is basically a clone of Minecraft classic but with infinite worlds and
-shadow mapping. 
+ray traced lighting. 
 ![screenshot3.png](screenshot3.png)
 ![screenshot2.png](screenshot2.png)
 
@@ -24,16 +25,131 @@ shadow mapping.
 - "Physics"
 - Sneaking using shift
 - F11 for fullscreen
-- Shadows using shadow maps from the sun
+- Metal renderer with hardware ray tracing (one BLAS per chunk mesh, TLAS rebuilt when meshes change)
+- Vulkan renderer that traces rays through an octree of blocks in compute shaders, without ray tracing hardware
+- Hybrid mode: rasterised G-buffer + ray traced sun shadows, ambient occlusion and water reflections
+- Path tracing mode (Metal only): multi-bounce global illumination, emissive blocks, refractive water volumes, progressive accumulation
+- MetalFX temporal denoiser + upscaler for the path tracer while moving, with auto exposure
+- F6 switches between hybrid and path tracing
+- Day/night cycle with sun, moon and stars (20 minutes per day, see Commands)
 - Tree generation
 - Swimming
 - In-water post-processing effect
+- Ray traced light from glowstone, lava and jack-o'-lanterns (both modes), dark caves
+- First person arm / held block with swing, switch and walking animations
 - Deferred Rendering
 - Creative Menu
 - Saving and loading
 - Custom Meshes (e.g) Flowers
 
 ![screenshot.png](screenshot.png)
+
+## Building
+
+| System | Renderer | Needed |
+|---|---|---|
+| macOS 26+ | Metal | Apple M1 or newer (M3 and newer have hardware accelerated ray tracing), Xcode with the Metal toolchain |
+| Linux | Vulkan | Graphics card and driver with Vulkan 1.3, CMake 3.22+, a C++17 compiler |
+| Windows 10+ | Vulkan | Graphics card and driver with Vulkan 1.3, CMake 3.22+, Visual Studio 2022 with C++ |
+
+Vulkan 1.3 works on roughly GeForce GTX 900, Radeon RX 400, Intel Skylake graphics and newer. Vulkan libraries and,
+if none is installed, the shader compiler are downloaded by CMake; the Vulkan SDK isn't needed.
+
+macOS and Linux:
+
+```
+./build-run.sh            # build + run (--help lists the options)
+./build-run.sh --time=night --freeze-time   # start at night, with the clock stopped
+```
+
+Packages for Ubuntu and Debian:
+
+```
+sudo apt install cmake g++ glslang-tools libwayland-dev wayland-protocols libxkbcommon-dev xorg-dev
+```
+
+Windows, in PowerShell:
+
+```
+.\build-run.ps1
+```
+
+or manually, on every system (the game has to run from the `build` folder):
+
+```
+cmake -B build
+cmake --build build --config RelWithDebInfo
+cd build && ./CraftMine
+```
+
+### Renderers
+
+Metal is used where it is supported, Vulkan everywhere else. `CRAFTMINE_RENDERER=vulkan` forces Vulkan on macOS
+(through MoltenVK, which is built in if the Vulkan SDK is installed: `./build-run.sh --vulkan`).
+
+Both are behind the interface in `src/Render/Backend.h`:
+- `src/Render/Metal` with the shaders in `resources/metal`, compiled into `build/shaders.metallib`
+- `src/Render/Vulkan` with the shaders in `resources/vulkan`, compiled into `build/shaders`. The octree is built in
+  `src/Render/VoxelOctree.cpp` and traversed in `resources/vulkan/octree.glsl`.
+
+`cmake -B build -DCRAFTMINE_TESTS=ON` also builds `OctreeTest`, which compares the octree with the block meshes.
+
+Water waves are simulated with an FFT on the GPU (`resources/metal/Waves.metal`, `resources/vulkan/waves_*.comp`). Height, length and wind direction are the `kWave...` / `kWindDirection` constants in `src/Render/WaveSpectrum.cpp`.
+
+Color and brightness of light emitting blocks are in `BlockLights::radiance` (`src/Render/BlockLights.cpp`), the darkness of caves in `skyAmbient` (`resources/metal/Lights.h` and `resources/vulkan/common.glsl`).
+
+Debug options (environment variables):
+- `CRAFTMINE_RENDERER=metal|vulkan` picks the renderer, `CRAFTMINE_GPU=<number>` the graphics card for Vulkan (they are listed at startup)
+- `CRAFTMINE_RENDER_MODE=pathtrace` starts in path tracing mode (Metal)
+- `CRAFTMINE_SCREENSHOT=out.png` (optionally `CRAFTMINE_SCREENSHOT_FRAME=600`) saves the rendered scene to a PNG
+- `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1` enables Metal API / shader validation, `CRAFTMINE_VALIDATE=1` Vulkan's (if its validation layers are installed)
+- `CRAFTMINE_STATS=1` (or F3 in game) prints FPS, draw calls, mesh uploads, ray tracing scene builds, CPU times and GPU time per pass every second
+- `CRAFTMINE_WINDOWED=1` starts in a window instead of fullscreen (F11 toggles in game)
+- `CRAFTMINE_BENCH=1` flies the camera forward while turning (repeatable performance test)
+- `CRAFTMINE_NOVSYNC=1` uncaps the frame rate (with V-Sync the GPU clocks down, which hides real costs)
+
+## Commands
+
+Press T or / to open the chat, also in singleplayer:
+
+- `/time` shows the time: 0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight
+- `/time set <day|noon|sunset|night|midnight|sunrise|0-24000>`, or just `/day` and `/night`
+- `/time add <n>`, `/time stop`, `/time start`
+
+The time is saved with the world (`save/time.bin`). `--time=...` and `--freeze-time` do the same at launch.
+Guests share the time of their host, who alone can change it. On craftmine-server every player has their own time. The light for each time
+of day is in `DayCycle::light` (`src/WorldGen/DayCycle.cpp`).
+
+## Multiplayer
+
+The game starts with a menu. In *Multiplayer*:
+
+- **Host & Play** opens your singleplayer world to others while you play. With Steam, friends join without
+  addresses or port forwarding; *Local network* lets others join by IP on port 25565. A running singleplayer
+  game can be opened too: Esc, *Open to Friends*. Up to 8 players, and the game ends when the host leaves.
+- **Join Friend** lists Steam friends who are hosting, and invites.
+- **Join by IP** joins a host on the local network or a [craftmine-server](https://github.com/cmyui/craftmine-server)
+  (Rust; chat and combat need its `phase-4` branch, the world isn't saved):
+
+```
+git clone -b phase-4 https://github.com/cmyui/craftmine-server && cd craftmine-server && cargo run --release
+./build-run.sh --name=Bob --server=192.168.1.5
+```
+
+- Names are 1-16 characters and must be unique in a game.
+- T opens the chat, Enter sends, Escape cancels. Left click attacks the player under the crosshair. Esc opens the game menu.
+- Everything that guests build is saved in the host's world. Nothing is written to the save of a guest.
+- `--singleplayer`, `--host` (local network) and `--server=<IP>` skip the menu.
+
+### Steam
+
+Every player needs Steam running, with their own account. The Steamworks SDK is downloaded by CMake, or set
+`-DSTEAM_SDK_DIR=<sdk>` to use your own copy; `./build-run.sh --no-steam` builds without it.
+
+The game uses Valve's test app ID 480, so Steam shows "Spacewar" as the game, and accepting an invite only works
+while CraftMine is running. A release needs its own ID: `-DCRAFTMINE_STEAM_APP_ID=<id>`.
+
+The host is `src/Network/HostServer.cpp`, the Steam part `src/Network/SteamNetwork.cpp`.
 
 ## Known Issues
 
@@ -45,41 +161,14 @@ shadow mapping.
 - Water shader
 - Ores
 - Caves
-- Ambient occlusion
-- Sun/moon
 - Day/night cycle
 - Clouds
 - Slabs
 
 Feel free to leave more suggestions (please be reasonable)
 
-## Building
+## Credits
 
-git clone --recurse-submodules https://github.com/Vodkasas/CraftMine.git
-
-## Linux/Unix
-
-Using CMake:
-
-Open terminal and cd to the CraftMine folder, create a folder called "build" and cd there
-Now type in:
-
-    cmake ..
-    make
-
-Now your executable should be in the build folder
-
-## Windows
-
-Using Cmake:
-
-Open up cmd and cd to the CraftMine folder location.
-Type in:
-
-    cmake .
-    cmake --build . --config Release
-
-This should build the project in CraftMine/Release and you should see an exe file to run the game.
-
-
-
+- Multiplayer: [cmyui](https://github.com/cmyui)
+- Font (`resources/fonts/default.ttf`): Liberation Mono
+- Sky (`resources/texture/sky.jpg`): cropped and color graded from [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) by Poly Haven, CC0

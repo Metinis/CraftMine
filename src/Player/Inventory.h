@@ -6,10 +6,11 @@
 #define CRAFTMINE_INVENTORY_H
 
 
-#include "Graphics/VBO.h"
-#include "Graphics/VAO.h"
-#include "Graphics/IBO.h"
-#include "Graphics/Shader.h"
+#include <cstdint>
+#include <vector>
+#include <glm/glm.hpp>
+#include "Render/Gfx.h"
+#include "Graphics/Texture.h"
 #include "Toolbar.h"
 
 class Inventory {
@@ -32,20 +33,16 @@ private:
 
     const float halfSlotWidth = slotWidth / 2.0f;
 
-    VBO* vbo = nullptr;
-    VBO* textureVBO = nullptr;
-    VAO* vao = nullptr;
-    VAO* itemVAO = nullptr;
-    VBO* itemVBO = nullptr;
-    VBO* itemUVVBO = nullptr;
-    VBO* itemBrightnessVBO = nullptr;
-    IBO* itemIBO = nullptr;
+    gfx::Buffer positionBuffer;
+    gfx::Buffer uvBuffer;
+    gfx::Buffer itemPositions;
+    gfx::Buffer itemUVs;
+    gfx::Buffer itemBrightnessBuffer;
+    gfx::Buffer itemIndices;
 
-    std::vector<GLuint> indices; //for blocks
+    std::vector<uint32_t> indices; //for blocks
     int indexCount = 0;
 
-    Shader* shader = nullptr;
-    Shader* itemShader = nullptr;
 
     std::vector<glm::vec2> vertices;
     std::vector<glm::vec2> UVCoords;
@@ -63,11 +60,11 @@ public:
 
     unsigned char getItemAtSlot(int x, int y) const;
 
-    void renderInventory() const;
+    void renderInventory(const Texture& inventoryTexture) const;
 
     void loadItemsRendering();
 
-    void renderItems() const;
+    void renderItems(const Texture& terrainTexture) const;
 
     unsigned char determineSlotBlockID(float mouseX, float mouseY) const;
 
