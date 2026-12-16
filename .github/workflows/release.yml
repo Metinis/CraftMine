@@ -21,11 +21,19 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-15
+    # The renderer uses MetalFX's denoiser, which needs the macOS 26 SDK (Xcode 26) to compile;
+    # the game checks at runtime and still runs on macOS 15.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.VERSION }}
+      - name: Metal compiler
+        run: |
+          xcodebuild -version
+          # Since Xcode 26 the Metal toolchain is a separate download.
+          xcrun -f metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCRAFTMINE_RELEASE=ON -DCRAFTMINE_VERSION="$VERSION"
