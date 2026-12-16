@@ -21,15 +21,19 @@ env:
 
 jobs:
   macos:
-    # The renderer uses MetalFX's denoiser, which needs the macOS 26 SDK (Xcode 26) to compile;
-    # the game checks at runtime and still runs on macOS 15.
-    runs-on: macos-26
+    # The renderer uses MetalFX's denoiser, which needs the macOS 26 SDK (Xcode 26 or newer) to
+    # compile; the game checks at runtime and still runs on macOS 15. macos-15 machines are easier to
+    # get than macos-26 ones, and have newer Xcodes installed next to the default one.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.VERSION }}
       - name: Metal compiler
         run: |
+          newest=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$newest" ]; then echo "No Xcode 26 or newer on this machine:"; ls -d /Applications/Xcode*.app; exit 1; fi
+          sudo xcode-select -s "$newest"
           xcodebuild -version
           # Since Xcode 26 the Metal toolchain is a separate download.
           xcrun -f metal > /dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
