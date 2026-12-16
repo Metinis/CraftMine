@@ -222,6 +222,7 @@ void SceneRenderer::renderGUI() const{
 }
 
 void SceneRenderer::renderHud() const{
+    gfx::setUIAspectCorrection(true); // keeps the HUD's proportions on wide and narrow windows
     ui->renderCrosshair(*guiTexture);
     if(!inventoryOpen) {
         player.toolbar->renderToolbar(*guiTexture);
@@ -256,6 +257,7 @@ void SceneRenderer::renderHud() const{
     }
     renderNameTags();
     if (chat != nullptr) chat->render(*textRenderer, textWidth, textHeight, glfwGetTime());
+    gfx::setUIAspectCorrection(false);
 }
 
 namespace {
@@ -277,7 +279,8 @@ void SceneRenderer::drawIcons(const std::vector<std::pair<glm::vec4, int>>& icon
 
 // Hearts and air above the toolbar, and the stack counts. (Mining shows as cracks on the block.)
 void SceneRenderer::renderSurvivalHud() const {
-    const float width = static_cast<float>(gfx::drawableWidth()), height = static_cast<float>(gfx::drawableHeight());
+    // In the HUD's 16:10 layout; drawUI corrects for the window's shape.
+    const float width = gfx::uiDesignWidth(), height = static_cast<float>(gfx::drawableHeight());
     // The toolbar spans x -0.375..0.375 and y -0.95..-0.8 in clip space; ten hearts fill half of it.
     constexpr float toolbarLeft = -0.375f, toolbarRight = 0.375f, toolbarTop = -0.8f, toolbarBottom = -0.95f;
     const float stepPixels = 0.375f * width * 0.5f / 10.0f;
@@ -314,7 +317,7 @@ void SceneRenderer::renderSurvivalHud() const {
         const int count = player.survivalSlots[i].count;
         if (count <= 1) continue;
         const std::string text = std::to_string(count);
-        const float right = (toolbarLeft + slotWidth * static_cast<float>(i + 1) - slotWidth * 0.12f + 1.0f) * 0.5f * layoutWidth;
+        const float right = ((toolbarLeft + slotWidth * static_cast<float>(i + 1) - slotWidth * 0.12f) * gfx::uiScaleX() + 1.0f) * 0.5f * layoutWidth;
         const float baseline = (1.0f - (toolbarBottom + 0.025f)) * 0.5f * layoutHeight;
         textRenderer->renderTextShadowed(text, right - textRenderer->measureTextWidth(text), baseline, glm::vec3(1.0f), 1.0f);
     }
@@ -577,9 +580,11 @@ void SceneRenderer::renderFrame(const World& world) {
     input.drawBackgroundUI = [this] {
         // The toolbar is part of the darkened background while the inventory is open.
         if (!inventoryOpen) return;
+        gfx::setUIAspectCorrection(true);
         player.toolbar->renderToolbar(*guiTexture);
         player.toolbar->renderItems(*worldTexture);
         player.toolbar->renderSlot(*guiTexture);
+        gfx::setUIAspectCorrection(false);
     };
     input.drawUI = [this] { renderGUI(); };
 

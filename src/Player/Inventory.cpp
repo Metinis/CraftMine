@@ -248,7 +248,7 @@ void Inventory::renderItems(const Texture& terrainTexture) const{
         }
         if (Items::isItem(toolbar.getID(i))) icons.push_back({{firstSlotX + slotX * static_cast<float>(i), -0.645f}, toolbar.getID(i)});
     }
-    ItemIcons::draw(icons, slotX * 0.5f * static_cast<float>(gfx::drawableWidth()) * 0.8f);
+    ItemIcons::draw(icons, slotX * 0.5f * gfx::uiDesignWidth() * 0.8f);
 }
 
 unsigned char Inventory::getItemAtSlot(const int x, const int y) const {

@@ -99,7 +99,8 @@ namespace gfx {
         virtual void setVsync(bool enabled) = 0;
         virtual void toggleFullscreen(GLFWwindow* window) = 0;
 
-        virtual void drawUI(const Buffer& positions, const Buffer& uvs, int vertexCount, const Texture& texture) = 0;
+        // `scaleX` multiplies x of the positions (see gfx::setUIAspectCorrection).
+        virtual void drawUI(const Buffer& positions, const Buffer& uvs, int vertexCount, const Texture& texture, float scaleX) = 0;
         virtual void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness, const Buffer& indices,
                                int indexCount, const ModelUniforms& model, const Texture& texture, const ItemDrawOptions& options) = 0;
         virtual void drawText(const std::vector<glm::vec4>& vertices, const glm::vec4& color, const Texture& atlas) = 0;

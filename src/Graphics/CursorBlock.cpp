@@ -84,7 +84,8 @@ void CursorBlock::loadBlockRendering(unsigned char blockID) {
 
 void CursorBlock::renderBlockOnCursor(const Texture& terrainTexture) const{
     // Get mouse position
-    const float xNDC = 2.0f * static_cast<float>(mouseX) / static_cast<float>(screenWidth) - 1.0f;
+    // Divided by the HUD's aspect correction, which drawUI and drawItems multiply by again.
+    const float xNDC = (2.0f * static_cast<float>(mouseX) / static_cast<float>(screenWidth) - 1.0f) / gfx::uiScaleX();
     const float yNDC = 1.0f - 2.0f * static_cast<float>(mouseY) / static_cast<float>(screenHeight);
 
     // Calculate the model matrix
@@ -93,7 +94,7 @@ void CursorBlock::renderBlockOnCursor(const Texture& terrainTexture) const{
 
     gfx::drawItems(itemPositions, itemUVs, itemBrightnessBuffer, itemIndices, static_cast<int>(indices.size()),
                    model, terrainTexture);
-    if (Items::isItem(currentBlock)) ItemIcons::draw({{{xNDC, yNDC}, currentBlock}}, 0.07655f * 0.5f * static_cast<float>(gfx::drawableWidth()) * 0.8f);
+    if (Items::isItem(currentBlock)) ItemIcons::draw({{{xNDC, yNDC}, currentBlock}}, 0.07655f * 0.5f * gfx::uiDesignWidth() * 0.8f);
 }
 
 void CursorBlock::deleteBuffers() {

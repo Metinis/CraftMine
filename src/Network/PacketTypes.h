@@ -543,6 +543,13 @@ inline bool deserializeTime(const std::vector<uint8_t>& payload, float& time, bo
 inline bool deserializeHello(const std::vector<uint8_t>& payload, HelloPayload& out) {
     if (payload.empty() || payload.size() < 1u + payload[0]) return false;
     out.username = std::string(payload.begin() + 1, payload.begin() + 1 + payload[0]);
+    // The second string (the version, see Game::updateConnecting); missing from old versions.
+    const size_t second = 1u + payload[0];
+    out.password.clear();
+    if (payload.size() > second && payload.size() >= second + 1u + payload[second]) {
+        out.password = std::string(payload.begin() + static_cast<std::ptrdiff_t>(second + 1),
+                                   payload.begin() + static_cast<std::ptrdiff_t>(second + 1 + payload[second]));
+    }
     return true;
 }
 

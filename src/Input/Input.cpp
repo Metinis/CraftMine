@@ -66,6 +66,13 @@ void Input::scroll_callback(GLFWwindow* window, const double xoffset, const doub
     mouseInput->scrollCallback(window, xoffset, yoffset);
 }
 
+// A window position (0..1 across) in the HUD's 16:10 layout, which is narrowed or widened around the
+// middle on other window shapes (gfx::setUIAspectCorrection).
+static float hudX(const float x, const int width, const int height) {
+    const float scale = gfx::UI_DESIGN_ASPECT * static_cast<float>(height) / static_cast<float>(std::max(width, 1));
+    return ((x * 2.0f - 1.0f) / scale + 1.0f) * 0.5f;
+}
+
 void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int action, int mods) {
     if (game.menu->isOpen()) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) game.menu->click();
@@ -95,7 +102,7 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
         glfwGetWindowSize(window, &width, &height);
         glfwGetCursorPos(window, &cursorX, &cursorY);
         if((cursorY / height) < 0.77f){
-            const unsigned char blockID = scene.player.inventory->determineSlotBlockID(static_cast<float>(cursorX) / static_cast<float>(width),
+            const unsigned char blockID = scene.player.inventory->determineSlotBlockID(hudX(static_cast<float>(cursorX) / static_cast<float>(width), width, height),
                 static_cast<float>(cursorY) / static_cast<float>(height));
             if(scene.cursorBlock->currentBlock == 0) {
                 scene.cursorBlock->currentBlock = 0;
@@ -110,7 +117,7 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
         }
         else //if mouse under inventory
         {
-            const int toolbarIndex = scene.player.inventory->determineToolbarIndex(static_cast<float>(cursorX) / static_cast<float>(width),
+            const int toolbarIndex = scene.player.inventory->determineToolbarIndex(hudX(static_cast<float>(cursorX) / static_cast<float>(width), width, height),
                 static_cast<float>(cursorY) / static_cast<float>(height));
             if(toolbarIndex != -1){
                 const unsigned char blockID = scene.player.toolbar->getID(toolbarIndex);

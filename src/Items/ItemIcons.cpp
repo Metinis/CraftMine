@@ -22,7 +22,9 @@ void ItemIcons::draw(const std::vector<std::pair<glm::vec2, unsigned char>>& ico
     static std::unique_ptr<Texture> texture; // loaded on first use, when the backend exists
     if (icons.empty()) return;
     if (!texture) texture = std::make_unique<Texture>(Paths::resource("gui/items.png"));
-    const float width = static_cast<float>(gfx::drawableWidth()), height = static_cast<float>(gfx::drawableHeight());
+    // Square in the HUD's layout, which drawUI corrects for the window's shape.
+    const float width = gfx::uiScaleX() != 1.0f ? gfx::uiDesignWidth() : static_cast<float>(gfx::drawableWidth());
+    const float height = static_cast<float>(gfx::drawableHeight());
     const glm::vec2 half(sizePixels / width, sizePixels / height); // half the edge in clip space
     std::vector<glm::vec2> positions, uvs;
     for (const auto& [center, id] : icons) {

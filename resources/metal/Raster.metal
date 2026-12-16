@@ -488,10 +488,11 @@ struct UIVOut {
 
 vertex UIVOut ui_vs(uint vid [[vertex_id]],
                     device const float2* positions [[buffer(BI_VERTICES)]],
-                    device const float2* uvs [[buffer(BI_UV)]])
+                    device const float2* uvs [[buffer(BI_UV)]],
+                    constant float& scaleX [[buffer(BI_MODEL)]]) // HUD aspect correction
 {
     UIVOut out;
-    out.position = float4(positions[vid], 0.0f, 1.0f);
+    out.position = float4(positions[vid] * float2(scaleX, 1.0f), 0.0f, 1.0f);
     out.uv = uvs[vid];
     out.brightness = 1.0f;
     return out;

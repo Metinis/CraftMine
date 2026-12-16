@@ -123,7 +123,7 @@ void Toolbar::renderItems(const Texture& terrainTexture) const{
     for (int i = 0; i < 9; ++i) {
         if (Items::isItem(toolbarItems[i])) icons.push_back({{-halfToolbarWidth + slotWidth * (static_cast<float>(i) + 0.5f), toolbarBottomY + toolbarHeight * 0.5f}, toolbarItems[i]});
     }
-    ItemIcons::draw(icons, slotWidth * 0.5f * static_cast<float>(gfx::drawableWidth()) * 0.75f);
+    ItemIcons::draw(icons, slotWidth * 0.5f * gfx::uiDesignWidth() * 0.75f);
 }
 
 void Toolbar::loadItemsRendering() {

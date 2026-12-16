@@ -227,7 +227,7 @@ namespace gfx {
 
             void toggleFullscreen(GLFWwindow* window) override { toggleNativeFullscreen(window); }
 
-        void drawUI(const Buffer& positions, const Buffer& uvs, const int vertexCount, const Texture& texture) override {
+        void drawUI(const Buffer& positions, const Buffer& uvs, const int vertexCount, const Texture& texture, const float scaleX) override {
             Context& c = gContext;
             if (c.encoder == nil) return;
             PipelineDesc d;
@@ -241,6 +241,7 @@ namespace gfx {
             [c.encoder setCullMode:MTLCullModeNone];
             [c.encoder setVertexBuffer:native(positions) offset:0 atIndex:BI_VERTICES];
             [c.encoder setVertexBuffer:native(uvs) offset:0 atIndex:BI_UV];
+            [c.encoder setVertexBytes:&scaleX length:sizeof(scaleX) atIndex:BI_MODEL];
             [c.encoder setFragmentTexture:native(texture) atIndex:0];
             [c.encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertexCount];
         }

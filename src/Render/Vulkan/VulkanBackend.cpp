@@ -152,9 +152,10 @@ namespace gfx::vulkan {
             ++stats.drawCalls;
         }
 
-        void drawUI(const Buffer& positions, const Buffer& uvs, const int vertexCount, const Texture& texture) override {
+        void drawUI(const Buffer& positions, const Buffer& uvs, const int vertexCount, const Texture& texture, const float scaleX) override {
             if (!c.inPass) return;
-            c.bind(uiPipeline("ui.vert", "ui.frag", VertexLayout::UI), {Binding::sampled(native(texture), c.samplers().nearestClamp)});
+            c.bind(uiPipeline("ui_image.vert", "ui.frag", VertexLayout::UI), {Binding::sampled(native(texture), c.samplers().nearestClamp)},
+                   &scaleX, sizeof(scaleX));
             bindVertices({&positions, &uvs});
             vkCmdDraw(c.commands(), static_cast<uint32_t>(vertexCount), 1, 0, 0);
         }

@@ -1,3 +1,4 @@
+#include <glm/gtc/matrix_transform.hpp>
 #include "Gfx.h"
 #include "Paths.h"
 
@@ -65,6 +66,15 @@ namespace gfx {
 
     int drawableWidth() { return gWidth; }
     int drawableHeight() { return gHeight; }
+
+    namespace {
+        bool gUIAspectCorrection = false;
+    }
+    void setUIAspectCorrection(const bool enabled) { gUIAspectCorrection = enabled; }
+    float uiScaleX() {
+        return gUIAspectCorrection ? UI_DESIGN_ASPECT * static_cast<float>(gHeight) / static_cast<float>(gWidth) : 1.0f;
+    }
+    float uiDesignWidth() { return static_cast<float>(gHeight) * UI_DESIGN_ASPECT; }
     void setVsync(const bool enabled) { gBackend->setVsync(enabled); }
     void toggleFullscreen(GLFWwindow* window) { gBackend->toggleFullscreen(window); }
 
@@ -77,7 +87,7 @@ namespace gfx {
 
     void drawUI(const Buffer& positions, const Buffer& uvs, const int vertexCount, const Texture& texture) {
         if (!positions.valid() || !uvs.valid() || vertexCount <= 0) return;
-        gBackend->drawUI(positions, uvs, vertexCount, texture);
+        gBackend->drawUI(positions, uvs, vertexCount, texture, uiScaleX());
     }
 
     void drawItems(const Buffer& positions, const Buffer& uvs, const Buffer& brightness,
@@ -85,7 +95,7 @@ namespace gfx {
                    const ItemDrawOptions& options) {
         if (!positions.valid() || !uvs.valid() || !brightness.valid() || !indices.valid() || indexCount <= 0) return;
         ModelUniforms m;
-        m.model = model;
+        m.model = glm::scale(glm::mat4(1.0f), glm::vec3(uiScaleX(), 1.0f, 1.0f)) * model; // 1 outside of the HUD
         m.light = glm::vec4(light, 0.0f);
         gBackend->drawItems(positions, uvs, brightness, indices, indexCount, m, texture, options);
     }

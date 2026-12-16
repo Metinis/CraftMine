@@ -51,6 +51,14 @@ namespace gfx {
     void setVsync(bool enabled);
     void toggleFullscreen(GLFWwindow* window);
 
+    // The HUD (toolbar, crosshair, inventory, ...) is laid out in clip space for a 16:10 window.
+    // While aspect correction is on, drawUI and drawItems narrow or widen it around the middle of the
+    // screen, so that it keeps its proportions on any window shape. Menus and text don't need it.
+    constexpr float UI_DESIGN_ASPECT = 1.6f;
+    void setUIAspectCorrection(bool enabled);
+    float uiScaleX();      // what x is multiplied by now (1 while off)
+    float uiDesignWidth(); // the drawable height times UI_DESIGN_ASPECT: for pixel sizes in the corrected HUD
+
     // How drawItems draws. By default as the toolbar and the held block: over everything, back faces culled.
     struct ItemDrawOptions {
         bool depth = false; // test and write depth (models that overlap themselves, or stand in the world)
