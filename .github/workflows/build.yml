@@ -12,6 +12,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install packages
         run: |
+          # The runner image's Microsoft package source sometimes fails (403), which stops apt-get
+          # update; nothing here needs it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y cmake g++ glslang-tools xvfb mesa-vulkan-drivers vulkan-validationlayers \
             libwayland-dev wayland-protocols libxkbcommon-dev xorg-dev
