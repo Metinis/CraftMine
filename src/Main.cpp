@@ -1,3 +1,4 @@
+#include "Paths.h"
 #include "Game.h"
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -18,6 +19,7 @@
 // The name and the server may also be given without their option, in this order.
 int main(int argc, char* argv[])
 {
+    Paths::initialise(); // before anything opens a file
     Game::LaunchOptions options;
     std::vector<std::string> names;
     for (int i = 1; i < argc; ++i) {

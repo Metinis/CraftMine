@@ -10,6 +10,7 @@ class Texture
 {
 public:
     explicit Texture(const char* fileLocation);
+    explicit Texture(const std::string& fileLocation) : Texture(fileLocation.c_str()) {}
     explicit Texture(const std::vector<std::string>& layerFiles);
     // `isArray`: a 2D array texture of one layer, for shaders that sample with a layer.
     Texture(const unsigned char* rgba, int width, int height, bool isArray = false);

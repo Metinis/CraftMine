@@ -1,4 +1,5 @@
 #include "Gfx.h"
+#include "Paths.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -24,7 +25,7 @@ namespace gfx {
     }
 
     void initialise(GLFWwindow* window) {
-        Materials::initialise("../resources/texture/terrain1.png");
+        Materials::initialise(Paths::resource("texture/terrain1.png").c_str());
         const char* choice = std::getenv("CRAFTMINE_RENDERER");
         const std::string wanted = choice != nullptr ? choice : "";
         std::string errors;

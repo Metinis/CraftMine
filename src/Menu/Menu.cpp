@@ -1,4 +1,7 @@
+#include "Update/Updater.h"
+#include "Version.h"
 #include "Menu.h"
+#include "Paths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,7 +14,7 @@
 #include "Render/Gfx.h"
 
 namespace {
-    const std::string SETTINGS_FILE = "../save/multiplayer.txt";
+    std::string settingsFile() { return Paths::save("multiplayer.txt"); }
     constexpr size_t MAX_NAME = 16; // same as the servers
     constexpr size_t MAX_ADDRESS = 64;
 
@@ -38,7 +41,7 @@ Menu::Menu(Game& game) : game(game), white(WHITE_PIXEL, 1, 1) {
 }
 
 void Menu::loadSettings() {
-    std::ifstream file(SETTINGS_FILE);
+    std::ifstream file(settingsFile());
     std::getline(file, playerName);
     std::getline(file, address);
     playerName = playerName.substr(0, MAX_NAME);
@@ -46,7 +49,7 @@ void Menu::loadSettings() {
 }
 
 void Menu::saveSettings() const {
-    std::ofstream file(SETTINGS_FILE, std::ios::trunc);
+    std::ofstream file(settingsFile(), std::ios::trunc);
     file << playerName << "\n" << address << "\n";
 }
 
@@ -67,6 +70,29 @@ void Menu::showMessage(const std::string& text, const bool wasPlaying) {
 // ---------------------------------------------------------------------------
 // Screens
 // ---------------------------------------------------------------------------
+// A newer release: a note and a button that installs it and restarts.
+void Menu::addUpdateWidgets(const float y) {
+    Updater& updater = Updater::instance();
+    switch (updater.state()) {
+        case Updater::State::Available:
+            notes.push_back("CraftMine " + updater.latestVersion() + " is available");
+            addButton("Update and Restart", y, [&updater] { updater.install(); });
+            break;
+        case Updater::State::Downloading:
+            notes.push_back("Downloading CraftMine " + updater.latestVersion() + "...");
+            addButton("Updating...", y, [] {}, false);
+            break;
+        case Updater::State::Installed:
+            notes.push_back("Starting CraftMine " + updater.latestVersion() + "...");
+            break;
+        case Updater::State::Failed:
+            notes.push_back("Update failed: " + updater.error());
+            break;
+        default:
+            break;
+    }
+}
+
 void Menu::addButton(const std::string& label, const float y, std::function<void()> action, const bool enabled, const float x, const float width) {
     Widget widget;
     widget.label = label;
@@ -100,6 +126,7 @@ void Menu::layout() {
             addButton("Singleplayer", 480.0f, [this] { game.startSingleplayer(); });
             addButton("Multiplayer", 480.0f + ROW, [this] { open(Screen::Multiplayer); });
             addButton("Quit", 480.0f + 2.5f * ROW, [this] { game.quit(); });
+            addUpdateWidgets(480.0f + 3.7f * ROW);
             break;
         case Screen::Multiplayer: {
             title = "Multiplayer";
@@ -370,6 +397,8 @@ void Menu::render(const TextRenderer& text, const Texture& gui, const int width,
         drawCentered(text, note, y, NOTE_SCALE, NOTE);
         y += 36.0f;
     }
+
+    if (screen == Screen::Main) drawText(text, std::string("CraftMine ") + Version::CURRENT, 14.0f, windowSize.y - 16.0f, 1.0f, GREY);
 
     for (const Widget& widget : widgets) {
         const float baseline = widget.center.y + 10.5f; // centres the capitals

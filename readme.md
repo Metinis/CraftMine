@@ -44,6 +44,29 @@ ray traced lighting.
 
 ![screenshot.png](screenshot.png)
 
+## Download and Play
+
+Get the file for your system from the [latest release](https://github.com/Metinis/CraftMine/releases/latest):
+
+- **Windows**: `CraftMine-windows.zip`. Unzip it anywhere and run `CraftMine/CraftMine.exe`.
+- **macOS** (Apple silicon, macOS 15+): `CraftMine-macos.zip`. Unzip it and move `CraftMine.app` to Applications. The app isn't signed by an Apple developer account, so the first time right-click it and choose **Open**, then **Open** again.
+- **Linux**: `CraftMine-linux.tar.gz`. Unpack it and run `CraftMine/CraftMine` (needs Vulkan).
+
+The game checks for a newer version when it starts. The main menu then offers **Update and Restart**, which downloads it, replaces the game and starts the new version. Different versions can't play together, so everyone updates before joining.
+
+Saves are kept apart from the game, so updates never touch them: `%APPDATA%\CraftMine` on Windows, `~/Library/Application Support/CraftMine` on macOS and `~/.local/share/CraftMine` on Linux.
+
+### Releasing a new version
+
+Push a tag with a higher number than the last release:
+
+```
+git tag v0.5
+git push origin v0.5
+```
+
+The Release workflow (`.github/workflows/release.yml`) builds all three systems with `-DCRAFTMINE_RELEASE=ON -DCRAFTMINE_VERSION=v0.5` and publishes the release. Players get it on their next start. To try the package locally: `scripts/package.sh <build folder> v0.5 dist`.
+
 ## Building
 
 | System | Renderer | Needed |

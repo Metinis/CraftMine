@@ -1,3 +1,4 @@
+#include "Version.h"
 #include "HostServer.h"
 
 #include <algorithm>
@@ -171,7 +172,7 @@ void HostServer::reject(Player& player, const std::string& reason) {
 void HostServer::handlePacket(Player& player, const Packet& packet) {
     if (player.id == 0) {
         HelloPayload hello;
-        if (packet.type == PacketType::C2S_HELLO && PacketSerializer::deserializeHello(packet.payload, hello)) handleHello(player, hello.username);
+        if (packet.type == PacketType::C2S_HELLO && PacketSerializer::deserializeHello(packet.payload, hello)) handleHello(player, hello.username, hello.password /* the version */);
         else reject(player, "Expected a hello");
         return;
     }
@@ -274,7 +275,14 @@ void HostServer::handlePacket(Player& player, const Packet& packet) {
     }
 }
 
-void HostServer::handleHello(Player& player, const std::string& name) {
+void HostServer::handleHello(Player& player, const std::string& name, const std::string& version) {
+    // Different releases may not understand each other. Local builds ("dev") play with anything.
+    const std::string hostVersion = Version::CURRENT;
+    if (hostVersion != "dev" && version != "dev" && version != hostVersion) {
+        reject(player, "The host has CraftMine " + hostVersion + ", you have " + (version.empty() ? "an older version" : version) +
+                       ". Restart CraftMine to update");
+        return;
+    }
     if (name.empty() || name.size() > 16 || !isPrintable(name)) {
         reject(player, "The name must have 1-16 letters, digits or symbols");
         return;

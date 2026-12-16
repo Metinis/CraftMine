@@ -1,4 +1,5 @@
 #include "Player.h"
+#include "Paths.h"
 
 #include <algorithm>
 #include <cstring>
@@ -323,7 +324,7 @@ int Player::selectedCount() const {
 
 void Player::saveSurvival() const {
     if (world == nullptr || !world->savingEnabled) return;
-    std::ofstream file("../save/survival.bin", std::ios::binary | std::ios::trunc);
+    std::ofstream file(Paths::save("survival.bin"), std::ios::binary | std::ios::trunc);
     if (!file) return;
     const unsigned char mode = gameMode == GameMode::Survival ? 1 : 0;
     file.write(reinterpret_cast<const char*>(&mode), 1);
@@ -336,7 +337,7 @@ void Player::saveSurvival() const {
 // Called with the toolbar holding the creative hotbar (just loaded from the save).
 void Player::loadSurvival() {
     gameMode = GameMode::Creative;
-    std::ifstream file("../save/survival.bin", std::ios::binary);
+    std::ifstream file(Paths::save("survival.bin"), std::ios::binary);
     unsigned char data[1 + 9 * 2] = {0};
     if (file && file.read(reinterpret_cast<char*>(data), sizeof(data))) {
         for (int i = 0; i < 9; ++i) {
@@ -556,7 +557,7 @@ void Player::savePosToFile() const {
            gameMode == GameMode::Survival ? creativeHotbar : toolbar->toolbarItems, sizeof(toolbar->toolbarItems));
 
     // Write the serialized data to a file
-    const std::string filename = "../save/playerData.bin";
+    const std::string filename = Paths::save("playerData.bin");
     std::ofstream outfile(filename, std::ios::binary | std::ios::trunc);
     if (!outfile) {
         delete[] serializedData;
@@ -571,7 +572,7 @@ void Player::savePosToFile() const {
 
 
 bool Player::loadPlayerPosFromFile() {
-    const std::string filename = "../save/playerData.bin";
+    const std::string filename = Paths::save("playerData.bin");
     std::ifstream infile(filename, std::ios::binary);
     if (!infile) {
         return false;

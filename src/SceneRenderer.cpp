@@ -1,4 +1,5 @@
 #include "SceneRenderer.h"
+#include "Paths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -76,16 +77,16 @@ SceneRenderer::~SceneRenderer() = default;
 void SceneRenderer::initialiseTextures() {
     std::vector<std::string> terrainFrames;
     for (int i = 1; i <= 5; ++i) {
-        terrainFrames.push_back("../resources/texture/terrain" + std::to_string(i) + ".png");
+        terrainFrames.push_back(Paths::resource("texture/terrain") + std::to_string(i) + ".png");
     }
     worldTexture = new Texture(terrainFrames);
-    guiTexture = new Texture("../resources/gui/gui.png");
-    inventoryTexture = new Texture("../resources/gui/inventory.png");
-    iconsTexture = new Texture("../resources/gui/icons.png");
+    guiTexture = new Texture(Paths::resource("gui/gui.png"));
+    inventoryTexture = new Texture(Paths::resource("gui/inventory.png"));
+    iconsTexture = new Texture(Paths::resource("gui/icons.png"));
     // Upper half of a CC0 panorama (see readme), turned so its sun glow matches the sun at noon.
-    skyTexture = new Texture("../resources/texture/sky.jpg");
+    skyTexture = new Texture(Paths::resource("texture/sky.jpg"));
     // A layer per skin, see PLAYER_SKIN_*.
-    playerSkinTexture = new Texture(std::vector<std::string>{"../resources/texture/steve.png", "../resources/texture/herobrine.png"});
+    playerSkinTexture = new Texture(std::vector<std::string>{Paths::resource("texture/steve.png"), Paths::resource("texture/herobrine.png")});
 
     // White, transparent in the middle and more and more opaque towards the edges.
     constexpr int vignetteSize = 64;

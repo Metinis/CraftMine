@@ -1,6 +1,8 @@
 #import <Cocoa/Cocoa.h>
 
 #define GLFW_EXPOSE_NATIVE_COCOA
+#include "Paths.h"
+#include <filesystem>
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
@@ -37,11 +39,14 @@ namespace gfx {
         c.queue = [c.device newCommandQueue];
         c.frameSemaphore = dispatch_semaphore_create(kFramesInFlight);
 
+        // Next to the executable (also inside CraftMine.app); else where it was built.
         NSError* libraryError = nil;
-        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:SHADER_LIB_PATH]];
+        std::string libraryPath = Paths::executableDirectory() + "/shaders.metallib";
+        if (!std::filesystem::exists(libraryPath)) libraryPath = SHADER_LIB_PATH;
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:libraryPath.c_str()]];
         c.library = [c.device newLibraryWithURL:url error:&libraryError];
         if (c.library == nil) {
-            error = std::string("could not load ") + SHADER_LIB_PATH + ": "
+            error = std::string("could not load ") + libraryPath + ": "
                   + (libraryError ? libraryError.localizedDescription.UTF8String : "unknown error");
             return false;
         }

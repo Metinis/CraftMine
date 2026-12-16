@@ -103,7 +103,7 @@ private:
     uint64_t editCount = 0;
 
     void handlePacket(Player& player, const Packet& packet);
-    void handleHello(Player& player, const std::string& name);
+    void handleHello(Player& player, const std::string& name, const std::string& version);
     void handleAttack(Player& attacker, uint32_t targetId);
     void handleBlockChange(Player& player, const std::vector<uint8_t>& payload);
     void handleHerobrine(Player& player, const std::vector<uint8_t>& payload);

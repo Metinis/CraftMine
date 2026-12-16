@@ -1,10 +1,11 @@
 #include "VersionText.h"
+#include "Paths.h"
 
 #include <algorithm>
 #include <vector>
 #include <glm/glm.hpp>
 
-VersionText::VersionText() : texture("../resources/gui/version.png")
+VersionText::VersionText() : texture(Paths::resource("gui/version.png"))
 {
     uvs.setData(std::vector<glm::vec2>{{0, 0}, {1, 0}, {1, 1}, {1, 1}, {0, 1}, {0, 0}});
 }

@@ -1,4 +1,5 @@
 #include "Chunk.h"
+#include "Paths.h"
 #include "World.h"
 #include "ChunkGeneration.h"
 #include "ChunkMeshGeneration.h"
@@ -139,7 +140,7 @@ bool Chunk::getIsAllSidesUpdated() {
 
 
 std::string Chunk::getRegionFilename(const int regionX, const int regionY) {
-    return "../save/chunkData/" + std::to_string(regionX) + "-" + std::to_string(regionY) + ".bin";
+    return Paths::save("chunkData/" + std::to_string(regionX) + "-" + std::to_string(regionY) + ".bin");
 }
 
 int Chunk::getChunkOffset(const int chunkX, const int chunkY) {

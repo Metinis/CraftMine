@@ -79,6 +79,7 @@ private:
     void layoutJoinFriend();
     void layoutInvite();
     void addButton(const std::string& label, float y, std::function<void()> action, bool enabled = true, float x = 0.0f, float width = 600.0f);
+    void addUpdateWidgets(float y);
     void addField(const std::string& label, float y, std::string& value, size_t maxLength);
     void goBack();
     void confirm();

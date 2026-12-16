@@ -1,0 +1,97 @@
+name: Release
+
+# Pushing a version tag builds the game for Windows, macOS and Linux and publishes a GitHub release
+# with one download per system. Installed games find it on their next start (src/Update/Updater.cpp):
+#   git tag v0.5 && git push origin v0.5
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release, e.g. v0.5"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCRAFTMINE_RELEASE=ON -DCRAFTMINE_VERSION="$VERSION"
+          cmake --build build -j "$(sysctl -n hw.ncpu)" --target CraftMine
+      - name: Package
+        run: scripts/package.sh build "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/CraftMine-macos.zip
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+      - name: Build
+        run: |
+          cmake -S . -B build -A x64 -DCRAFTMINE_RELEASE=ON -DCRAFTMINE_VERSION="$env:VERSION"
+          cmake --build build --config Release --parallel --target CraftMine
+      - name: Package
+        shell: bash
+        run: scripts/package.sh build "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/CraftMine-windows.zip
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ glslang-tools libwayland-dev wayland-protocols libxkbcommon-dev xorg-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCRAFTMINE_RELEASE=ON -DCRAFTMINE_VERSION="$VERSION"
+          cmake --build build -j "$(nproc)" --target CraftMine
+      - name: Package
+        run: scripts/package.sh build "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/CraftMine-linux.tar.gz
+
+  release:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: CraftMine ${{ env.VERSION }}
+          generate_release_notes: true
+          # A normal release: "latest" is what the game checks.
+          prerelease: false
+          files: |
+            dist/CraftMine-macos.zip
+            dist/CraftMine-windows.zip
+            dist/CraftMine-linux.tar.gz

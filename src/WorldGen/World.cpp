@@ -1,4 +1,5 @@
 #include "Items/Items.h"
+#include "Paths.h"
 #include <filesystem>
 #include <unordered_set>
 #include "Chunk.h"
@@ -88,7 +89,7 @@ void World::UpdateViewDistance(const glm::ivec2& cameraChunkPos)
 void World::openLocal() {
     close();
     std::error_code error;
-    std::filesystem::create_directories("../save/chunkData", error);
+    std::filesystem::create_directories(Paths::save("chunkData"), error);
     loadDataFromFile();
     savingEnabled = true;
 }
@@ -545,7 +546,7 @@ bool World::isSunlit(glm::vec3 position, const glm::vec3& sunDirection) const {
 void World::loadDataFromFile() {
 
     std::lock_guard<std::mutex> lock(WorldThreading::mutexBlocksToBeAddedList);
-    const std::string filename = "../save/blocksToBeAdded.bin";
+    const std::string filename = Paths::save("blocksToBeAdded.bin");
     std::ifstream infile(filename, std::ios::binary | std::ios::ate);
     if (!infile) {
         return;
@@ -581,7 +582,7 @@ void World::saveBlocksToBeAddedToFile() {
     memcpy(serializedData, WorldThreading::blocksToBeAddedList.data(), dataSize);
 
     // Write the serialized data to a file
-    const std::string filename = "../save/blocksToBeAdded.bin";
+    const std::string filename = Paths::save("blocksToBeAdded.bin");
     std::ofstream outfile(filename, std::ios::binary | std::ios::trunc);
     if (!outfile) {
         delete[] serializedData;

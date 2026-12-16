@@ -1,4 +1,5 @@
 #include "HeldItem.h"
+#include "Paths.h"
 #include "Items/Items.h"
 
 #include <algorithm>
@@ -27,7 +28,7 @@ namespace {
     }
 }
 
-HeldItem::HeldItem() : armTexture(std::vector<std::string>{"../resources/gui/arm.png"})
+HeldItem::HeldItem() : armTexture(std::vector<std::string>{Paths::resource("gui/arm.png")})
 {
     buildArm();
 }

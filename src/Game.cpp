@@ -2,7 +2,10 @@
 // Created by vodkasas on 03/02/24.
 //
 
+#include "Update/Updater.h"
+#include "Version.h"
 #include "Game.h"
+#include "Paths.h"
 #include "Items/Items.h"
 
 #include <algorithm>
@@ -19,7 +22,7 @@
 #include "Render/Gfx.h"
 
 namespace {
-    const std::string kTimeFile = "../save/time.bin";
+    std::string timeFile() { return Paths::save("time.bin"); }
     constexpr double kConnectTimeout = 30.0; // Steam may need some seconds to find a route
 }
 
@@ -156,7 +159,7 @@ void Game::openLocalWorld() {
     endSession();
     world->openLocal();
     dayCycle = DayCycle();
-    dayCycle.load(kTimeFile);
+    dayCycle.load(timeFile());
     if (options.startTime) dayCycle.setTime(*options.startTime);
     if (options.freezeTime) dayCycle.running = false;
     resetPlayer();
@@ -231,13 +234,13 @@ void Game::updateConnecting() {
     }
     if (connection->state() == Connection::State::Connected && !helloSent) {
         helloSent = true;
-        connection->sendPacket(PacketType::C2S_HELLO, PacketSerializer::serializeHello(username, ""));
+        connection->sendPacket(PacketType::C2S_HELLO, PacketSerializer::serializeHello(username, Version::CURRENT) /* the version, in the unused password */);
     }
     if (glfwGetTime() - connectTime > kConnectTimeout) returnToMenu("The host doesn't answer");
 }
 
 void Game::endSession() {
-    if (state == State::Playing && world->savingEnabled) dayCycle.save(kTimeFile);
+    if (state == State::Playing && world->savingEnabled) dayCycle.save(timeFile());
     // The server finishes its work for the save, which needs the world.
     hostServer.reset();
     steam->stopHosting();
@@ -319,9 +322,15 @@ void Game::run() {
     bool enterFullscreen = std::getenv("CRAFTMINE_WINDOWED") == nullptr;
 
     // Render loop
+    Updater::instance().start(); // release builds: is there a newer version?
     while (!glfwWindowShouldClose(window)) {
         if (!window) {
             break;
+        }
+        // An update was installed from the menu: the new version takes over.
+        if (Updater::instance().state() == Updater::State::Installed && !isPlaying() && Updater::instance().launchNewVersion()) {
+            quit();
+            continue;
         }
 
         steam->update();
@@ -879,7 +888,7 @@ void Game::updateDayCycle() {
     timeSaveTimer += deltaTime;
     if (timeSaveTimer >= 5.0f && world->savingEnabled) {
         timeSaveTimer = 0.0f;
-        dayCycle.save(kTimeFile);
+        dayCycle.save(timeFile());
     }
 }
 

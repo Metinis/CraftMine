@@ -1,4 +1,5 @@
 #include "Pistol.h"
+#include "Paths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +8,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace {
-    constexpr const char* MODEL_FILE = "../resources/models/fps_pistol_animations.glb";
+    std::string modelFile() { return Paths::resource("models/fps_pistol_animations.glb"); }
     constexpr int TEXTURE_SIZE = 256;    // the 1024 pixel images are averaged down: no shimmering
     constexpr float FADE_IN = 0.06f;     // seconds to blend into an action
     constexpr float FADE_OUT = 0.12f;    // and back
@@ -89,7 +90,7 @@ namespace {
 }
 
 Pistol::Pistol() {
-    if (!model.load(MODEL_FILE)) return;
+    if (!model.load(modelFile())) return;
     idle = model.findAnimation("Idle");
     walk = model.findAnimation("Walk");
     fire = model.findAnimation("Fire");

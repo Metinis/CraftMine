@@ -231,6 +231,15 @@ target_include_directories(CraftMine PRIVATE
 target_link_libraries(CraftMine PRIVATE glfw zlibstatic Threads::Threads)
 target_compile_definitions(CraftMine PRIVATE GLFW_INCLUDE_NONE)
 
+# Builds for players (see .github/workflows/release.yml): a version tag, saves in the user's data
+# folder, and updates from the GitHub releases of the repository.
+set(CRAFTMINE_VERSION "dev" CACHE STRING "Version of the build: a release tag like v1.2, or dev")
+option(CRAFTMINE_RELEASE "Build for players: saves in the user's data folder, updates from GitHub" OFF)
+target_compile_definitions(CraftMine PRIVATE CRAFTMINE_VERSION="${CRAFTMINE_VERSION}")
+if(CRAFTMINE_RELEASE)
+    target_compile_definitions(CraftMine PRIVATE CRAFTMINE_RELEASE)
+endif()
+
 # Resource paths are relative ("../resources"), so the game has to be in the build folder itself.
 set_target_properties(CraftMine PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<1:${CMAKE_CURRENT_BINARY_DIR}>)
 

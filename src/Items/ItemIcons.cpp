@@ -1,4 +1,5 @@
 #include "ItemIcons.h"
+#include "Paths.h"
 
 #include <memory>
 
@@ -20,7 +21,7 @@ namespace {
 void ItemIcons::draw(const std::vector<std::pair<glm::vec2, unsigned char>>& icons, const float sizePixels) {
     static std::unique_ptr<Texture> texture; // loaded on first use, when the backend exists
     if (icons.empty()) return;
-    if (!texture) texture = std::make_unique<Texture>("../resources/gui/items.png");
+    if (!texture) texture = std::make_unique<Texture>(Paths::resource("gui/items.png"));
     const float width = static_cast<float>(gfx::drawableWidth()), height = static_cast<float>(gfx::drawableHeight());
     const glm::vec2 half(sizePixels / width, sizePixels / height); // half the edge in clip space
     std::vector<glm::vec2> positions, uvs;
