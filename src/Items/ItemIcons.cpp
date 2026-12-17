@@ -8,13 +8,10 @@
 #include "Render/Gfx.h"
 
 namespace {
-    constexpr int ICON_COUNT = 1; // cells of items.png
+    constexpr int GRID = 8; // items.png: 8 x 8 icons, cell = id - 200 (scripts/make_item_icons.py)
 
     int cell(const unsigned char id) {
-        switch (id) {
-            case Items::PISTOL: return 0;
-            default: return -1;
-        }
+        return Items::isItem(id) && id - 200 < GRID * GRID ? id - 200 : -1;
     }
 }
 
@@ -30,10 +27,11 @@ void ItemIcons::draw(const std::vector<std::pair<glm::vec2, unsigned char>>& ico
     for (const auto& [center, id] : icons) {
         const int c = cell(id);
         if (c < 0) continue;
-        const float u0 = static_cast<float>(c) / ICON_COUNT, u1 = static_cast<float>(c + 1) / ICON_COUNT;
+        const float u0 = static_cast<float>(c % GRID) / GRID, u1 = u0 + 1.0f / GRID;
+        const float v0 = static_cast<float>(c / GRID) / GRID, v1 = v0 + 1.0f / GRID;
         const glm::vec2 lo = center - half, hi = center + half;
         positions.insert(positions.end(), {{hi.x, lo.y}, {lo.x, lo.y}, {lo.x, hi.y}, {lo.x, hi.y}, {hi.x, hi.y}, {hi.x, lo.y}});
-        uvs.insert(uvs.end(), {{u1, 1.0f}, {u0, 1.0f}, {u0, 0.0f}, {u0, 0.0f}, {u1, 0.0f}, {u1, 1.0f}});
+        uvs.insert(uvs.end(), {{u1, v1}, {u0, v1}, {u0, v0}, {u0, v0}, {u1, v0}, {u1, v1}});
     }
     if (positions.empty()) return;
     const gfx::Buffer positionBuffer(positions), uvBuffer(uvs);

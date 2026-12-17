@@ -17,7 +17,8 @@ struct GLFWwindow;
 
 enum class RenderMode {
     Hybrid = RENDER_MODE_HYBRID,      // raster G-buffer + ray traced shadows, AO and water reflections
-    PathTrace = RENDER_MODE_PATHTRACE // full path tracing, denoised and upscaled by MetalFX (Metal only)
+    PathTrace = RENDER_MODE_PATHTRACE, // full path tracing, denoised and upscaled by MetalFX (Metal only)
+    Cascades = RENDER_MODE_CASCADES    // raster G-buffer + cascaded sun shadow maps: no ray tracing at all
 };
 
 namespace gfx {
@@ -27,7 +28,7 @@ namespace gfx {
     // Everything a backend needs to render a frame.
     struct FrameInput {
         FrameUniforms uniforms; // for passes in window resolution
-        RenderMode mode = RenderMode::Hybrid;
+        RenderMode mode = RenderMode::Cascades;
         double time = 0.0;
         bool wireframe = false;
         bool measure = false;          // time the passes for takeStats()
@@ -57,6 +58,9 @@ namespace gfx {
 
         // Called back inside of the right render pass.
         std::function<void(ChunkLayer)> drawChunks;
+        // Cascades: the shadow casters of a cascade (Opaque or Cutout), all faces, culled to its box.
+        CascadeUniforms cascades{};
+        std::function<void(ChunkLayer, const glm::mat4& lightViewProj)> drawShadowCasters;
         std::function<void()> drawHeldItem;
         std::function<void()> drawBackgroundUI; // darkened together with the scene
         std::function<void()> drawUI;

@@ -106,6 +106,7 @@ void Chunk::LoadChunkData() {
     ClearVertexData();
     ChunkMeshGeneration::GenFaces(*this);
     ChunkMeshGeneration::FindLights(*this);
+    world.lod->chunkChanged(*this); // its top, for the distant terrain
     ChunkMeshGeneration::UpdateNeighbours(*this);
 }
 

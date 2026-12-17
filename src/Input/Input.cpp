@@ -79,6 +79,11 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
         return;
     }
     if (player.dead || chat->isInputActive()) return;
+    // The survival inventory, a crafting table or a furnace takes the clicks.
+    if (game.screen.isOpen()) {
+        if (action == GLFW_PRESS) game.screen.click(button, (mods & GLFW_MOD_SHIFT) != 0, player, game.furnaces);
+        return;
+    }
 
     if(button == GLFW_MOUSE_BUTTON_LEFT && !scene.inventoryOpen){
         if(action == GLFW_PRESS && isCursorLocked)
@@ -86,7 +91,7 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
             // Players in front of the targeted block are hit first.
             // The pistol shoots instead. Survival breaks blocks by holding the button (Game::mine).
             if (game.shoot()) return;
-            if (!game.hitHerobrine() && !game.attackPlayer() && !player.survival()) world.BreakBlocks(camera.position, camera.Front);
+            if (!game.hitHerobrine() && !game.attackMob() && !game.attackPlayer() && !player.survival()) world.BreakBlocks(camera.position, camera.Front);
             scene.heldItem->swing();
         }
         else{
@@ -143,7 +148,8 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
     if(button == GLFW_MOUSE_BUTTON_RIGHT && !scene.inventoryOpen){
         if(action == GLFW_PRESS && isCursorLocked)
         {
-            // Survival places from the stack in the selected slot.
+            // Crafting tables and furnaces open; food is eaten; survival places from the selected stack.
+            if (game.useBlock() || game.eat()) return;
             if (player.survival() && player.selectedCount() <= 0) return;
             if (world.PlaceBlocks(camera.position, camera.Front)) {
                 scene.heldItem->swing();
@@ -155,6 +161,10 @@ void Input::mouseButtonCallback(GLFWwindow* window, const int button, const int 
 void Input::scrollCallback(GLFWwindow *window, double xoffset, const double yoffset) const{
     if (game.menu->isOpen()) {
         game.menu->scroll(static_cast<float>(yoffset));
+        return;
+    }
+    if (scene.inventoryOpen && scene.player.inventory != nullptr) { // the creative menu scrolls
+        scene.player.inventory->scroll(static_cast<float>(yoffset));
         return;
     }
     if(isCursorLocked) {
@@ -197,6 +207,10 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
         chat->handleKeyInput(key, action);
         return;
     }
+    if (game.screen.isOpen()) { // E or Esc close it; nothing else while it is open
+        if ((key == GLFW_KEY_E || key == GLFW_KEY_ESCAPE) && action == GLFW_PRESS) game.closeScreen();
+        return;
+    }
     if (key == GLFW_KEY_T && action == GLFW_PRESS && !scene.inventoryOpen) {
         chat->openInput();
         return;
@@ -226,12 +240,12 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
     {
         scene.toggleStats();
     }
-    if (key == GLFW_KEY_F6 && action == GLFW_PRESS)
-    {
-        scene.cycleRenderMode();
-    }
+    // F6 shadow cascades, F7 hybrid ray tracing, F8 path tracing.
+    if (key == GLFW_KEY_F6 && action == GLFW_PRESS) scene.setRenderMode(RenderMode::Cascades);
+    if (key == GLFW_KEY_F7 && action == GLFW_PRESS) scene.setRenderMode(RenderMode::Hybrid);
+    if (key == GLFW_KEY_F8 && action == GLFW_PRESS) scene.setRenderMode(RenderMode::PathTrace);
     if (key == GLFW_KEY_R && action == GLFW_PRESS && scene.heldItem->holdingPistol()) scene.heldItem->pistol().reload();
-    if (key == GLFW_KEY_F8 && action == GLFW_PRESS) // testing: Herobrine appears now
+    if (key == GLFW_KEY_F9 && action == GLFW_PRESS) // testing: Herobrine appears now
     {
         chat->addMessage("", game.summonHerobrine());
     }
@@ -303,7 +317,7 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
 
     }
     if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS && player.survival() && !scene.inventoryOpen) {
-        if (action == GLFW_PRESS) chat->addMessage("", "No creative inventory in survival");
+        if (action == GLFW_PRESS && key == GLFW_KEY_E) game.openScreen(InventoryScreen::Mode::Inventory);
     }
     else if(glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS || (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS && scene.inventoryOpen)){
         scene.inventoryOpen = !scene.inventoryOpen;
@@ -333,7 +347,7 @@ void Input::processKey(const int key, const int action, GLFWwindow* window) {
 }
 void Input::processInput(GLFWwindow* window, bool* wireframe, bool* keyProccessed, bool* _isFullscreen, Player& player, World& world, const float& deltaTime, SceneRenderer& scene, const Chat* chat)
 {
-    if (player.dead || chat->isInputActive()) return;
+    if (player.dead || chat->isInputActive() || scene.screenOpen) return;
 
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
         player.ProcessKeyboardMovement(FORWARD, deltaTime);

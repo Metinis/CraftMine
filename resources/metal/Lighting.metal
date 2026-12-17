@@ -13,6 +13,12 @@ inline float faceId(float3 n) {
 constant float kAges = 128.0f; // a half float holds face * kAges + age exactly
 constant float kMaxAge = kAges - 1.0f;
 constant float kMaxShadowAge = 4.0f; // shadows move with the sun
+// While a surface moves on screen its reprojected history is a little off, which drags shadow edges
+// behind: from kShadowMotionSoft half resolution pixels per frame the shadow trusts the history less,
+// from kShadowMotionFresh not at all (and traces 2 rays). Occlusion keeps at least kMovingAoWeight.
+constant float kShadowMotionSoft = 0.5f;
+constant float kShadowMotionFresh = 1.5f;
+constant float kMovingAoWeight = 0.15f;
 
 // Sky visibility and block light update a quarter of the screen per frame, in 8x8 tiles that take
 // turns. The kernels are dispatched for those pixels only (a quarter of the width): starting a ray
@@ -77,35 +83,55 @@ kernel void rt_shadow_ao(uint2 gid [[thread_position_in_grid]],
     const float3 pos = frame.cameraPos + dir * distance;
     const float3 origin = offsetOrigin(pos, n);
 
-    // Reproject into the previous frame; accept the history if it saw the same surface.
+    // Reproject into the previous frame; accept the history if it saw the same surface. Of the 4
+    // pixels around the reprojected point, the nearest one that saw this surface: always taking the
+    // pixel it falls into would mix in the other side of a shadow edge while moving.
     float4 previous = float4(0.0f);
     float4 previousLight = float4(0.0f, 0.0f, 0.0f, borrowed(1.0f));
-    float age = -1.0f; // history length of the accepted history sample, -1 = none
+    float age = -1.0f;    // history length of the accepted history sample, -1 = none
+    float motion = 0.0f;  // half resolution pixels moved on screen since the last frame
     if (frame.lightHistoryValid != 0) {
         const float4 prevClip = frame.prevViewProj * float4(pos, 1.0f);
         const float2 prevUV = prevClip.xy / max(prevClip.w, 1e-3f) * float2(0.5f, -0.5f) + 0.5f;
         const int2 size = int2(frame.width, frame.height);
-        const int2 prevPixel = int2(floor(prevUV * float2(size)));
-        const int2 inside = clamp(prevPixel, int2(0), size - 1);
-        previousLight = lightHistory.read(uint2(inside));
-        const float4 h = history.read(uint2(inside));
+        const float2 prevPoint = prevUV * float2(size); // in half resolution pixels
+        motion = length(prevPoint - (float2(pixel) + 0.5f) / float2(fullSize) * float2(size));
         const float expected = length(pos - frame.prevCameraPos);
-        if (prevClip.w > 0.0f && all(prevPixel == inside) && h.a >= 0.0f && decodeFace(h.a) == face &&
-            abs(h.b - expected) < 0.03f * expected + 0.1f) {
-            previous = h;
-            age = decodeAge(h.a);
+        const int2 base = int2(floor(prevPoint - 0.5f));
+        int2 chosen = clamp(int2(floor(prevPoint)), int2(0), size - 1);
+        float nearest = 1e9f;
+        if (prevClip.w > 0.0f) {
+            for (int i = 0; i < 4; ++i) {
+                const int2 p = base + int2(i & 1, i >> 1);
+                if (any(p < 0) || any(p >= size)) continue;
+                const float4 h = history.read(uint2(p));
+                if (h.a < 0.0f || decodeFace(h.a) != face || abs(h.b - expected) >= 0.03f * expected + 0.1f) continue;
+                const float2 offset = float2(p) + 0.5f - prevPoint;
+                const float d = dot(offset, offset);
+                if (d < nearest) {
+                    nearest = d;
+                    chosen = p;
+                    previous = h;
+                    age = decodeAge(h.a);
+                }
+            }
+        }
+        if (age >= 0.0f) {
+            previousLight = lightHistory.read(uint2(chosen));
         } else {
-            previousLight = smoothLightHistory.read(uint2(inside));
+            previousLight = smoothLightHistory.read(uint2(chosen));
             previousLight.a = borrowed(previousLight.a);
         }
     }
+    // 0 = still, 1 = moving so fast that the shadow history is of no use.
+    const float moving = smoothstep(kShadowMotionSoft, kShadowMotionFresh, motion);
 
     // Pixels without history (disocclusions, screen edges while turning) trace 4x the rays.
     const uint rayScale = age < 0.0f ? 4u : 1u;
     Rng rng = makeRng(gid, frame.frameIndex & 15u);
     // Shadows restart when the geometry changes.
     const bool shadowHistory = age >= 0.0f && frame.accumulatedFrames > 0;
-    const uint shadowRays = shadowHistory ? 1u : 4u;
+    const uint shadowRays = !shadowHistory ? 4u : moving > 0.99f ? 2u : 1u;
 
     float visibility = 0.0f;
     if (dot(n, frame.lightDir) > 0.0f && any(frame.directLight > 0.0f)) {
@@ -136,9 +162,11 @@ kernel void rt_shadow_ao(uint2 gid [[thread_position_in_grid]],
         newAge = min(age + 1.0f, kMaxAge);
         // Running averages that turn exponential once the history is long enough. Occlusion doesn't
         // change by itself, so it can average over many more frames than the shadows.
-        const float shadowWeight = shadowHistory ? 1.0f / (min(newAge, kMaxShadowAge) + 1.0f) : 1.0f;
+        float shadowWeight = shadowHistory ? 1.0f / (min(newAge, kMaxShadowAge) + 1.0f) : 1.0f;
+        if (motion >= kShadowMotionSoft) shadowWeight = max(shadowWeight, mix(0.5f, 1.0f, moving));
         // After a block edit the old occlusion has to go quickly. Chunks that merely load don't count.
-        const float aoWeight = max(1.0f / (newAge + 1.0f), frame.lightBlend > 0.2f ? 0.2f : 0.0f);
+        float aoWeight = max(1.0f / (newAge + 1.0f), frame.lightBlend > 0.2f ? 0.2f : 0.0f);
+        if (motion >= kShadowMotionSoft) aoWeight = max(aoWeight, kMovingAoWeight);
         result = mix(previous.rg, result, float2(shadowWeight, aoWeight));
     }
     output.write(float4(result, distance, encodeFaceAge(face, newAge)), gid);
@@ -384,6 +412,106 @@ kernel void rt_composite(uint2 gid [[thread_position_in_grid]],
     } else {
         const float3 ambient = frame.ambientLight * mix(0.35f, 1.0f, ao) * skyAmbient(light.a);
         color = combineLight(ambient + visibility * directLight(frame, n), light.rgb) * albedo.rgb;
+    }
+    const float fog = fogFactor(frame, distance);
+    if (fog > 0.0f) color = mix(color, skyColor(frame, sky, dir), fog);
+    output.write(float4(color, 1.0f), gid);
+}
+
+// ---------------------------------------------------------------------------
+// Shadow cascades mode: no ray tracing. The sun's shadows come from shadow maps (drawn by
+// shadow_vs below), light from glowing blocks from the light grid without shadows.
+// ---------------------------------------------------------------------------
+struct ShadowVOut {
+    float4 position [[position]];
+    float2 uv;
+    float depth;
+};
+
+vertex ShadowVOut shadow_vs(uint vid [[vertex_id]],
+                            device const ChunkVertex* vertices [[buffer(BI_VERTICES)]],
+                            constant ShadowDrawUniforms& shadow [[buffer(BI_MODEL)]])
+{
+    const ChunkVertex v = vertices[vid];
+    ShadowVOut out;
+    out.position = shadow.lightViewProj * float4(float3(v.position), 1.0f);
+    out.uv = float2(v.uv);
+    out.depth = out.position.z / out.position.w;
+    return out;
+}
+
+// The atlas keeps 1 - depth: cleared to 0, nothing blocks the light.
+fragment float shadow_fs(ShadowVOut in [[stage_in]])
+{
+    return 1.0f - in.depth;
+}
+
+fragment float shadow_cutout_fs(ShadowVOut in [[stage_in]],
+                                constant ShadowDrawUniforms& shadow [[buffer(BI_MODEL)]],
+                                texture2d_array<float> atlas [[texture(0)]])
+{
+    if (atlas.sample(atlasSampler, in.uv, shadow.terrainLayer).a < 0.5f) discard_fragment();
+    return 1.0f - in.depth;
+}
+
+// Fraction of the sun's light that reaches a point, from the cascade of its distance (3x3 filter).
+inline float cascadeShadow(constant CascadeUniforms& cascades, texture2d<float> shadowAtlas, float3 pos, float3 n, float distance)
+{
+    int c = SHADOW_CASCADES - 1;
+    for (int i = 0; i < SHADOW_CASCADES; ++i) {
+        if (distance < cascades.splits[i]) { c = i; break; }
+    }
+    // Pushed off the surface by a little more than a texel: no shadow acne on the lit faces.
+    const float3 p = pos + n * (cascades.texelWorld[c] * 1.5f);
+    const float4 clip = cascades.lightViewProj[c] * float4(p, 1.0f);
+    const float2 uv = float2(clip.x * 0.5f + 0.5f, 0.5f - clip.y * 0.5f);
+    if (any(uv < 0.0f) || any(uv > 1.0f) || clip.z > 1.0f) return 1.0f;
+    const float depth = clip.z - 0.02f * cascades.depthScale[c]; // 0.02 blocks
+    const int2 tile = int2(c % 2, c / 2) * SHADOW_TILE;
+    const int2 center = int2(uv * float(SHADOW_TILE));
+    float lit = 0.0f;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const int2 t = tile + clamp(center + int2(x, y), int2(0), int2(SHADOW_TILE - 1));
+            const float blocker = 1.0f - shadowAtlas.read(uint2(t)).r;
+            lit += depth <= blocker ? 1.0f : 0.0f;
+        }
+    }
+    return lit / 9.0f;
+}
+
+kernel void cascade_composite(uint2 gid [[thread_position_in_grid]],
+                              constant FrameUniforms& frame [[buffer(BI_FRAME)]],
+                              constant CascadeUniforms& cascades [[buffer(BI_MODEL)]],
+                              device const LightGrid* lights [[buffer(BI_LIGHTS)]],
+                              texture2d<float> gDistance [[texture(0)]],
+                              texture2d<float> gNormal [[texture(1)]],
+                              texture2d<float> gAlbedo [[texture(2)]],
+                              texture2d<float> shadowAtlas [[texture(3)]],
+                              texture2d<float, access::write> output [[texture(4)]],
+                              texture2d<float> sky [[texture(5)]])
+{
+    if (gid.x >= frame.width || gid.y >= frame.height) return;
+    const float distance = gDistance.read(gid).r;
+    const float3 dir = cameraRayDirection(frame, float2(gid) + 0.5f, float2(frame.width, frame.height));
+    if (distance <= 0.0f || distance >= frame.fogEnd) {
+        output.write(float4(skyWithSun(frame, sky, dir), 1.0f), gid);
+        return;
+    }
+    const float4 normalAndFlags = gNormal.read(gid);
+    const float3 n = normalize(normalAndFlags.xyz);
+    const uint flags = uint(normalAndFlags.w);
+    const float4 albedo = gAlbedo.read(gid);
+    const float3 pos = frame.cameraPos + dir * distance;
+
+    float3 color;
+    if ((flags & MAT_EMISSIVE) != 0) {
+        color = albedo.rgb * 1.5f; // glows
+    } else {
+        const float visibility = dot(n, frame.lightDir) > 0.0f && any(frame.directLight > 0.0f)
+            ? cascadeShadow(cascades, shadowAtlas, pos, n, distance) : 0.0f;
+        const float3 blockLight = frame.blockLights != 0 ? blockLightUnshadowed(lights, pos, n) : float3(0.0f);
+        color = combineLight(frame.ambientLight + visibility * directLight(frame, n), blockLight) * albedo.rgb;
     }
     const float fog = fogFactor(frame, distance);
     if (fog > 0.0f) color = mix(color, skyColor(frame, sky, dir), fog);

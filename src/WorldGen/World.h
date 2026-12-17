@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include "WorldGen/Lod.h"
 #include <glm/glm.hpp>
 #include<glm/vec3.hpp>
 #include"Input/Camera.h"
@@ -65,6 +67,23 @@ public:
 	// Only while playing in the own world: a server's world must not overwrite it.
 	bool savingEnabled = false;
 
+	// How the local world's terrain is made (save/world.txt). Saves without the file are from before
+	// the beta style generator and keep the classic one, so old and new chunks never meet.
+	enum class Generator { Classic, Beta };
+	struct Settings {
+	    Generator generator = Generator::Classic;
+	    uint64_t seed = 0;
+	};
+	Settings settings;
+	// Distant terrain (LOD) past the view distance.
+	std::unique_ptr<LodTerrain> lod = std::make_unique<LodTerrain>();
+	LodTerrain::Source lodSource() const {
+	    return settings.generator == Generator::Beta ? LodTerrain::Source::Beta : LodTerrain::Source::Classic;
+	}
+	// Moves the save aside (save-backup-<date>), so that the next openLocal() starts a new world.
+	// Returns the backup's name, or an error message starting with "Error".
+	static std::string backUpSave();
+
 	// Asks the server (again) for chunks in view that haven't arrived. It drops chunks when busy.
 	void requestMissingChunks() const;
 
@@ -109,6 +128,8 @@ public:
     void applyServerBlockChange(glm::ivec3 pos, unsigned char blockID) const;
 
     void renderMeshes(gfx::ChunkLayer layer) const;
+    // Shadow casters for a cascade: the loaded chunks inside its box, with all their faces.
+    void renderShadowCasters(gfx::ChunkLayer layer, const glm::mat4& lightViewProj) const;
     bool isWaterVisible() const;
 
     // Whether no solid block lies between the position and the sun.

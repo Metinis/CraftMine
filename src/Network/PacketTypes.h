@@ -43,10 +43,21 @@ namespace PacketType {
     static const uint8_t S2C_HEROBRINE_SUMMON = 0x83; // to the target: appear near you
     static const uint8_t C2S_HEROBRINE_HIT = 0x84;    // someone hit at him: he vanishes for all
     static const uint8_t C2S_DAMAGE = 0x90; // f32 amount, u8 DamageCause: hurt by the surroundings (survival)
+    static const uint8_t C2S_HEAL = 0x96;   // f32 amount: the player ate something
     static const uint8_t C2S_SHOOT = 0x91;  // ShotPayload without the shooter: a pistol shot
     static const uint8_t S2C_SHOT = 0x92;   // ShotPayload: someone else shot (hole, flash, recoil)
     static const uint8_t C2S_GIVE = 0x93;   // GivePayload, `player` = who gets it
     static const uint8_t S2C_GIVE = 0x94;   // GivePayload, `player` = who gave it
+    // Mobs (see Mobs.h and MobPackets.h): the game that spawned a mob owns and simulates it.
+    static const uint8_t C2S_MOB_STATES = 0xA0; // u16 count, MobState each; ids of the sender's
+    static const uint8_t S2C_MOB_STATES = 0xA1;
+    static const uint8_t C2S_MOB_REMOVE = 0xA2; // u16 count, u32 ids
+    static const uint8_t S2C_MOB_REMOVE = 0xA3;
+    static const uint8_t C2S_MOB_HIT = 0xA4;    // u32 mob, f32 damage: the sender hit another game's mob
+    static const uint8_t S2C_MOB_HIT = 0xA5;    // to the owner: u32 mob, f32 damage, f32 x y z of the attacker, u32 attacker
+    static const uint8_t C2S_MOB_ATTACK = 0xA6; // u32 target player, f32 amount, u8 DamageCause, f32 x y z of the mob
+    static const uint8_t C2S_MOB_DIED = 0xA7;   // u32 killer, u8 MobType, f32 x y z: the killer's drops
+    static const uint8_t S2C_MOB_DIED = 0xA8;
     static const uint8_t C2S_PING = 0x70;
     static const uint8_t S2C_PONG = 0x71;
 }
@@ -127,6 +138,7 @@ struct HerobrinePayload {
 
 struct AttackPayload {
     uint32_t targetId;
+    uint8_t damage = 4;
 };
 
 struct HealthUpdatePayload {
@@ -352,10 +364,12 @@ inline bool deserializeChatMessage(const std::vector<uint8_t>& payload, ChatMess
     return true;
 }
 
-inline std::vector<uint8_t> serializeAttack(uint32_t targetId) {
-    std::vector<uint8_t> payload(4);
+// `damage`: of the held weapon (health points). Older versions don't send it.
+inline std::vector<uint8_t> serializeAttack(uint32_t targetId, uint8_t damage = 4) {
+    std::vector<uint8_t> payload(5);
     uint32_t nId = htonl(targetId);
     std::memcpy(payload.data(), &nId, 4);
+    payload[4] = damage;
     return payload;
 }
 
@@ -582,6 +596,7 @@ inline bool deserializeAttack(const std::vector<uint8_t>& payload, AttackPayload
     uint32_t rawId;
     std::memcpy(&rawId, payload.data(), 4);
     out.targetId = ntohl(rawId);
+    out.damage = payload.size() > 4 ? payload[4] : 4;
     return true;
 }
 

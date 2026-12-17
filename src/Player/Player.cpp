@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <vector>
 
 #include "Items/Items.h"
 #include "WorldGen/BlockData.h"
@@ -279,75 +281,113 @@ void Player::setGameMode(const GameMode mode) {
 
 void Player::refreshHotbar() {
     if (gameMode == GameMode::Survival) {
-        for (int i = 0; i < 9; ++i) {
-            if (survivalSlots[i].count <= 0) survivalSlots[i] = ItemStack();
-            toolbar->toolbarItems[i] = survivalSlots[i].id;
+        for (int i = 0; i < SLOTS; ++i) {
+            if (items[i].empty()) items[i] = ItemStack();
         }
+        for (int i = 0; i < HOTBAR; ++i) toolbar->toolbarItems[i] = items[i].id;
     }
     toolbar->loadItemsRendering();
     if (inventory != nullptr) inventory->loadItemsRendering();
     setBlockID(toolbar->getID(toolbar->slot));
 }
 
-bool Player::addItem(const unsigned char id) {
-    if (id == 0) return true;
-    ItemStack* target = nullptr;
-    for (ItemStack& stack : survivalSlots) {
-        if (stack.id == id && stack.count < Items::maxStack(id)) {
-            target = &stack;
-            break;
+int Player::addItems(const unsigned char id, int count, const int damage) {
+    if (id == 0 || count <= 0) return 0;
+    const int limit = Items::maxStack(id);
+    bool newStack = false;
+    // Onto stacks of the same thing first, then into empty slots; the hotbar before the rest.
+    if (limit > 1) {
+        for (ItemStack& stack : items) {
+            if (count == 0) break;
+            if (stack.empty() || stack.id != id || stack.count >= limit) continue;
+            const int moved = std::min(count, limit - stack.count);
+            stack.count += moved;
+            count -= moved;
         }
     }
-    for (int i = 0; i < 9 && target == nullptr; ++i) {
-        if (survivalSlots[i].count == 0) target = &survivalSlots[i];
+    for (ItemStack& stack : items) {
+        if (count == 0) break;
+        if (!stack.empty()) continue;
+        const int moved = std::min(count, limit);
+        stack = ItemStack{id, moved, damage};
+        count -= moved;
+        newStack = true;
     }
-    if (target == nullptr) return false;
-    const bool newStack = target->count == 0;
-    target->id = id;
-    ++target->count;
     if (newStack) refreshHotbar(); // a new item to draw
     saveSurvival();
-    return true;
+    return count;
+}
+
+bool Player::addItem(const unsigned char id) {
+    return addItems(id, 1) == 0;
 }
 
 bool Player::useSelectedItem() {
-    ItemStack& stack = survivalSlots[toolbar->slot];
-    if (stack.count <= 0) return false;
+    ItemStack& stack = selectedStack();
+    if (stack.empty()) return false;
     if (--stack.count == 0) refreshHotbar();
     saveSurvival();
     return true;
 }
 
 int Player::selectedCount() const {
-    return survivalSlots[toolbar->slot].count;
+    return items[toolbar->slot].empty() ? 0 : items[toolbar->slot].count;
 }
 
+bool Player::wearSelectedTool(const int uses) {
+    ItemStack& stack = selectedStack();
+    if (stack.empty() || !Items::isItem(stack.id) || Items::info(stack.id).durability <= 0) return false;
+    stack.damage += uses;
+    const bool broke = stack.damage >= Items::info(stack.id).durability;
+    if (broke) {
+        stack = ItemStack();
+        refreshHotbar();
+    }
+    saveSurvival();
+    return broke;
+}
+
+// Version 2: "S2", the mode, then 36 stacks of id, count and two bytes of wear.
 void Player::saveSurvival() const {
     if (world == nullptr || !world->savingEnabled) return;
     std::ofstream file(Paths::save("survival.bin"), std::ios::binary | std::ios::trunc);
     if (!file) return;
-    const unsigned char mode = gameMode == GameMode::Survival ? 1 : 0;
-    file.write(reinterpret_cast<const char*>(&mode), 1);
-    for (const ItemStack& stack : survivalSlots) {
-        const unsigned char data[2] = {stack.id, static_cast<unsigned char>(std::clamp(stack.count, 0, MAX_STACK))};
-        file.write(reinterpret_cast<const char*>(data), 2);
+    const unsigned char header[3] = {'S', '2', static_cast<unsigned char>(gameMode == GameMode::Survival ? 1 : 0)};
+    file.write(reinterpret_cast<const char*>(header), 3);
+    for (const ItemStack& stack : items) {
+        const int wear = std::clamp(stack.damage, 0, 65535);
+        const unsigned char data[4] = {stack.empty() ? static_cast<unsigned char>(0) : stack.id,
+                                       static_cast<unsigned char>(std::clamp(stack.count, 0, MAX_STACK)),
+                                       static_cast<unsigned char>(wear & 0xff), static_cast<unsigned char>(wear >> 8)};
+        file.write(reinterpret_cast<const char*>(data), 4);
     }
 }
 
-// Called with the toolbar holding the creative hotbar (just loaded from the save).
+// Called with the toolbar holding the creative hotbar (just loaded from the save). Without a file
+// the player starts in survival with nothing.
 void Player::loadSurvival() {
-    gameMode = GameMode::Creative;
+    for (ItemStack& stack : items) stack = ItemStack();
+    bool survivalMode = true;
     std::ifstream file(Paths::save("survival.bin"), std::ios::binary);
-    unsigned char data[1 + 9 * 2] = {0};
-    if (file && file.read(reinterpret_cast<char*>(data), sizeof(data))) {
-        for (int i = 0; i < 9; ++i) {
-            const unsigned char id = data[1 + i * 2], count = data[2 + i * 2];
-            survivalSlots[i] = count > 0 && count <= Items::maxStack(id) && Items::isKnown(id) ? ItemStack{id, count} : ItemStack();
+    std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    auto valid = [](const unsigned char id, const int count) { return count > 0 && count <= Items::maxStack(id) && Items::isKnown(id); };
+    if (data.size() >= 3 + SLOTS * 4 && data[0] == 'S' && data[1] == '2') {
+        survivalMode = data[2] == 1;
+        for (int i = 0; i < SLOTS; ++i) {
+            const unsigned char* d = &data[3 + i * 4];
+            if (valid(d[0], d[1])) items[i] = ItemStack{d[0], d[1], d[2] | (d[3] << 8)};
         }
-        if (data[0] == 1) {
-            std::memcpy(creativeHotbar, toolbar->toolbarItems, sizeof(creativeHotbar));
-            gameMode = GameMode::Survival;
+    } else if (data.size() >= 1 + 9 * 2) { // version 1: mode and the hotbar
+        survivalMode = data[0] == 1;
+        for (int i = 0; i < HOTBAR; ++i) {
+            if (valid(data[1 + i * 2], data[2 + i * 2])) items[i] = ItemStack{data[1 + i * 2], data[2 + i * 2], 0};
         }
+    }
+    if (survivalMode) {
+        std::memcpy(creativeHotbar, toolbar->toolbarItems, sizeof(creativeHotbar));
+        gameMode = GameMode::Survival;
+    } else {
+        gameMode = GameMode::Creative;
     }
     if (isFlying && gameMode == GameMode::Survival) updateFlying();
     refreshHotbar();

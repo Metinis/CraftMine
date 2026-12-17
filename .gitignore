@@ -15,3 +15,6 @@ Thumbs.db
 
 # Save data
 save/
+
+# Backups New World makes of the old save
+save-backup-*/

@@ -123,7 +123,8 @@ void Menu::layout() {
             break;
         case Screen::Main:
             title = "CraftMine";
-            addButton("Singleplayer", 480.0f, [this] { game.startSingleplayer(); });
+            addButton("Singleplayer", 480.0f, [this] { game.startSingleplayer(); }, true, -155.0f, 290.0f);
+            addButton("New World", 480.0f, [this] { open(Screen::NewWorld); }, true, 155.0f, 290.0f);
             addButton("Multiplayer", 480.0f + ROW, [this] { open(Screen::Multiplayer); });
             addButton("Quit", 480.0f + 2.5f * ROW, [this] { game.quit(); });
             addUpdateWidgets(480.0f + 3.7f * ROW);
@@ -154,6 +155,13 @@ void Menu::layout() {
         case Screen::Connecting:
             title = "Connecting" + std::string(1 + static_cast<size_t>(glfwGetTime() * 2.0) % 3, '.');
             addButton("Cancel", 620.0f, [this] { goBack(); });
+            break;
+        case Screen::NewWorld:
+            title = "New World";
+            notes.push_back("A new world with beta style terrain and a random seed.");
+            notes.push_back("The current world is kept: its save folder is renamed to save-backup-<date>.");
+            addButton("Create", 560.0f, [this] { game.startNewWorld(); });
+            addButton("Back", 560.0f + ROW, [this] { goBack(); });
             break;
         case Screen::Message:
             title = messageTitle;
@@ -255,6 +263,7 @@ void Menu::goBack() {
             open(Screen::Multiplayer);
             break;
         case Screen::Message:
+        case Screen::NewWorld:
             open(Screen::Main);
             break;
         case Screen::Pause:

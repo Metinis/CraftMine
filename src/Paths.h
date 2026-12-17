@@ -14,4 +14,6 @@ namespace Paths {
     // A file of the save, its folders created. Release builds keep saves in the user's data folder,
     // which updates never touch; local builds in ../save as always.
     std::string save(const std::string& relative);
+    // The folder of the save.
+    std::string saveFolder();
 }

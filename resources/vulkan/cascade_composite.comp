@@ -1,0 +1,70 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Shadow cascades mode (no ray tracing): the sun's shadows from the cascaded shadow maps, light
+// from glowing blocks from the light grid without shadows. Mirrors cascade_composite in Lighting.metal.
+layout(local_size_x = 8, local_size_y = 8) in;
+#define SKY_BINDING 1
+#define LIGHTS_BINDING 6
+#include "common.glsl"
+#include "lights.glsl"
+layout(set = 0, binding = 2) uniform sampler2D gDistance;
+layout(set = 0, binding = 3) uniform sampler2D gNormal;
+layout(set = 0, binding = 4) uniform sampler2D gAlbedo;
+layout(set = 0, binding = 5) uniform sampler2D shadowAtlas;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 8) uniform CascadeBlock { CascadeUniforms cascades; };
+
+// Fraction of the sun's light that reaches a point, from the cascade of its distance (3x3 filter).
+float cascadeShadow(vec3 pos, vec3 n, float distance) {
+    int c = SHADOW_CASCADES - 1;
+    for (int i = 0; i < SHADOW_CASCADES; ++i) {
+        if (distance < cascades.splits[i]) { c = i; break; }
+    }
+    // Pushed off the surface by a little more than a texel: no shadow acne on the lit faces.
+    vec3 p = pos + n * (cascades.texelWorld[c] * 1.5f);
+    vec4 clip = cascades.lightViewProj[c] * vec4(p, 1.0f);
+    vec2 uv = vec2(clip.x * 0.5f + 0.5f, 0.5f - clip.y * 0.5f);
+    if (any(lessThan(uv, vec2(0.0f))) || any(greaterThan(uv, vec2(1.0f))) || clip.z > 1.0f) return 1.0f;
+    float depth = clip.z - 0.02f * cascades.depthScale[c]; // 0.02 blocks
+    ivec2 tile = ivec2(c % 2, c / 2) * SHADOW_TILE;
+    ivec2 center = ivec2(uv * float(SHADOW_TILE));
+    float lit = 0.0f;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 t = tile + clamp(center + ivec2(x, y), ivec2(0), ivec2(SHADOW_TILE - 1));
+            float blocker = 1.0f - texelFetch(shadowAtlas, t, 0).r;
+            lit += depth <= blocker ? 1.0f : 0.0f;
+        }
+    }
+    return lit / 9.0f;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(gid, ivec2(frame.width, frame.height)))) return;
+
+    float distance = texelFetch(gDistance, gid, 0).r;
+    vec3 dir = cameraRayDirection(vec2(gid) + 0.5f, vec2(frame.width, frame.height));
+    if (distance <= 0.0f || distance >= frame.fogEnd) {
+        imageStore(result, gid, vec4(skyWithSun(dir), 1.0f));
+        return;
+    }
+    vec4 normalAndFlags = texelFetch(gNormal, gid, 0);
+    vec3 n = normalize(normalAndFlags.xyz);
+    uint flags = uint(normalAndFlags.w);
+    vec4 albedo = texelFetch(gAlbedo, gid, 0);
+    vec3 pos = frame.cameraPos.xyz + dir * distance;
+
+    vec3 color;
+    if ((flags & MAT_EMISSIVE) != 0u) {
+        color = albedo.rgb * 1.5f; // glows
+    } else {
+        float visibility = dot(n, frame.lightDir.xyz) > 0.0f && any(greaterThan(frame.directLight.rgb, vec3(0.0f)))
+            ? cascadeShadow(pos, n, distance) : 0.0f;
+        vec3 blockLight = frame.blockLights != 0u ? blockLightUnshadowed(pos, n) : vec3(0.0f);
+        color = combineLight(frame.ambientLight.rgb + visibility * directLight(n), blockLight) * albedo.rgb;
+    }
+    float fog = fogFactor(distance);
+    if (fog > 0.0f) color = mix(color, skyColor(dir), fog);
+    imageStore(result, gid, vec4(color, 1.0f));
+}

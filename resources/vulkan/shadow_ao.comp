@@ -17,6 +17,14 @@ layout(set = 0, binding = 11) uniform sampler2D smoothLightHistory;
 layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D result;
 layout(set = 0, binding = 13, rgba16f) uniform writeonly image2D lightOutput;
 
+// While a surface moves on screen its reprojected history is a little off, which drags shadow edges
+// behind: from SHADOW_MOTION_SOFT half resolution pixels per frame the shadow trusts the history less,
+// from SHADOW_MOTION_FRESH not at all (and traces 2 rays). Occlusion keeps at least MOVING_AO_WEIGHT.
+// Same as in Lighting.metal.
+#define SHADOW_MOTION_SOFT 0.5f
+#define SHADOW_MOTION_FRESH 1.5f
+#define MOVING_AO_WEIGHT 0.15f
+
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ivec2(frame.width, frame.height);
@@ -36,34 +44,54 @@ void main() {
     vec3 pos = frame.cameraPos.xyz + cameraRayDirection(vec2(pixel) + 0.5f, vec2(fullSize)) * distance;
     vec3 origin = offsetOrigin(pos, n);
 
-    // Reproject into the previous frame; accept the history if it saw the same surface.
+    // Reproject into the previous frame; accept the history if it saw the same surface. Of the 4
+    // pixels around the reprojected point, the nearest one that saw this surface: always taking the
+    // pixel it falls into would mix in the other side of a shadow edge while moving.
     vec4 previous = vec4(0.0f);
     vec4 previousLight = vec4(0.0f, 0.0f, 0.0f, borrowed(1.0f));
-    float age = -1.0f; // history length of the accepted history sample, -1 = none
+    float age = -1.0f;   // history length of the accepted history sample, -1 = none
+    float motion = 0.0f; // half resolution pixels moved on screen since the last frame
     if (frame.lightHistoryValid != 0u) {
         vec2 prevUV;
         bool inFront = previousUV(pos, prevUV);
-        ivec2 prevPixel = ivec2(floor(clamp(prevUV, -1.0f, 2.0f) * vec2(size)));
-        ivec2 inside = clamp(prevPixel, ivec2(0), size - 1);
-        previousLight = texelFetch(lightHistory, inside, 0);
-        vec4 h = texelFetch(history, inside, 0);
+        vec2 prevPoint = clamp(prevUV, -1.0f, 2.0f) * vec2(size); // in half resolution pixels
+        motion = length(prevPoint - (vec2(pixel) + 0.5f) / vec2(fullSize) * vec2(size));
         float expected = length(pos - frame.prevCameraPos.xyz);
-        if (inFront && prevPixel == inside && h.a >= 0.0f && decodeFace(h.a) == face &&
-            abs(h.b - expected) < 0.03f * expected + 0.1f) {
-            previous = h;
-            age = decodeAge(h.a);
+        ivec2 base = ivec2(floor(prevPoint - 0.5f));
+        ivec2 chosen = clamp(ivec2(floor(prevPoint)), ivec2(0), size - 1);
+        float nearest = 1e9f;
+        if (inFront) {
+            for (int i = 0; i < 4; ++i) {
+                ivec2 p = base + ivec2(i & 1, i >> 1);
+                if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size))) continue;
+                vec4 h = texelFetch(history, p, 0);
+                if (h.a < 0.0f || decodeFace(h.a) != face || abs(h.b - expected) >= 0.03f * expected + 0.1f) continue;
+                vec2 offset = vec2(p) + 0.5f - prevPoint;
+                float d = dot(offset, offset);
+                if (d < nearest) {
+                    nearest = d;
+                    chosen = p;
+                    previous = h;
+                    age = decodeAge(h.a);
+                }
+            }
+        }
+        if (age >= 0.0f) {
+            previousLight = texelFetch(lightHistory, chosen, 0);
         } else {
-            previousLight = texelFetch(smoothLightHistory, inside, 0);
+            previousLight = texelFetch(smoothLightHistory, chosen, 0);
             previousLight.a = borrowed(previousLight.a);
         }
     }
+    // 0 = still, 1 = moving so fast that the shadow history is of no use.
+    float moving = smoothstep(SHADOW_MOTION_SOFT, SHADOW_MOTION_FRESH, motion);
 
     // Pixels without history (disocclusions, screen edges while turning) trace 4x the rays.
     uint rayScale = age < 0.0f ? 4u : 1u;
     seedRng(uvec2(gid), frame.frameIndex & 15u);
     // Shadows restart when the geometry changes.
     bool shadowHistory = age >= 0.0f && frame.accumulatedFrames > 0u;
-    uint shadowRays = shadowHistory ? 1u : 4u;
+    uint shadowRays = !shadowHistory ? 4u : moving > 0.99f ? 2u : 1u;
 
     float visibility = 0.0f;
     if (dot(n, frame.lightDir.xyz) > 0.0f && any(greaterThan(frame.directLight.rgb, vec3(0.0f)))) {
@@ -91,8 +119,10 @@ void main() {
         // Running averages that turn exponential once the history is long enough. Occlusion doesn't
         // change by itself, so it can average over many more frames than the shadows.
         float shadowWeight = shadowHistory ? 1.0f / (min(newAge, MAX_SHADOW_AGE) + 1.0f) : 1.0f;
+        if (motion >= SHADOW_MOTION_SOFT) shadowWeight = max(shadowWeight, mix(0.5f, 1.0f, moving));
         // After a block edit the old occlusion has to go quickly. Chunks that merely load don't count.
         float aoWeight = max(1.0f / (newAge + 1.0f), frame.lightBlend > 0.2f ? 0.2f : 0.0f);
+        if (motion >= SHADOW_MOTION_SOFT) aoWeight = max(aoWeight, MOVING_AO_WEIGHT);
         value = mix(previous.rg, value, vec2(shadowWeight, aoWeight));
     }
     imageStore(result, gid, vec4(value, distance, encodeFaceAge(face, newAge)));

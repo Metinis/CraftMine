@@ -35,11 +35,34 @@ vec3 posePart(vec3 v, int part, PlayerInstance player) {
     switch (part) {
         case 0: return rotateY(rotateZ(v, player.pose.z), player.head.x);
         case 2: // the right arm; aims where the head looks while holding the pistol (recoil after a shot)
+            if (player.head.w > 1.5f) return rotateZ(v, kPi * 0.5f + walk * 0.15f); // zombie: arms forward
             if (player.head.w > 0.5f) return rotateY(rotateZ(v, kPi * 0.5f + player.pose.z + swing * 0.35f), player.head.x);
             return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
-        case 3: return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
+        case 3:
+            if (player.head.w > 1.5f) return rotateZ(v, kPi * 0.5f - walk * 0.15f);
+            return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
         case 4: return rotateZ(v, walk);
         case 5: return rotateZ(v, -walk);
+        default: return v;
+    }
+}
+
+// Mobs other than zombies: boxes from MobModels.h (made by scripts/make_mobs.py).
+const vec4 kMobBoxes[(MOB_MODEL_COUNT - 1) * MOB_MAX_BOXES * 4] = vec4[](MOB_BOX_TABLE);
+
+vec3 poseMob(vec3 v, int role, float param, float side, PlayerInstance player) {
+    float walk = sin(player.pose.x) * player.pose.y;
+    switch (role) {
+        case MOB_ROLE_HEAD: return rotateY(rotateZ(v, player.pose.z), player.head.x);
+        case MOB_ROLE_LEG_A: return rotateZ(v, walk);
+        case MOB_ROLE_LEG_B: return rotateZ(v, -walk);
+        case MOB_ROLE_ARM_A: return rotateZ(v, kPi * 0.5f + player.pose.z * 0.6f + walk * 0.1f);
+        case MOB_ROLE_ARM_B: return rotateZ(v, kPi * 0.5f + player.pose.z * 0.6f - walk * 0.1f);
+        case MOB_ROLE_SPIDER_A:
+        case MOB_ROLE_SPIDER_B: {
+            float step = (role == MOB_ROLE_SPIDER_A ? 1.0f : -1.0f) * walk * 0.4f;
+            return rotateY(rotateX(v, side * 0.55f), param + step);
+        }
         default: return v;
     }
 }
@@ -75,6 +98,41 @@ void main() {
     }
 
     PlayerInstance player = players[gl_InstanceIndex];
+    int model = int(player.model.x + 0.5f);
+    float scale = player.model.y > 0.0f ? player.model.y : 1.0f;
+    tint = player.tint.rgb * (1.0f + player.model.z * 1.5f);
+    skinLayer = player.head.z;
+    if (model > 0) {
+        int base = ((model - 1) * MOB_MAX_BOXES + box) * 4;
+        vec4 a = kMobBoxes[base], b = kMobBoxes[base + 1], c = kMobBoxes[base + 2], d = kMobBoxes[base + 3];
+        vec3 boxSize = b.xyz;
+        vec3 g = unit * boxSize;
+        float bD = boxSize.x, bH = boxSize.y, bW = boxSize.z;
+        vec2 t;
+        switch (face) {
+            case 0: t = vec2(bD + bW - g.z, bD + bH - g.y); break;
+            case 1: t = vec2(2.0f * bD + bW + g.z, bD + bH - g.y); break;
+            case 2: t = vec2(bD + bW - g.z, g.x); break;
+            case 3: t = vec2(bD + 2.0f * bW - g.z, g.x); break;
+            case 4: t = vec2(g.x, bD + bH - g.y); break;
+            default: t = vec2(2.0f * bD + bW - g.x, bD + bH - g.y); break;
+        }
+        uv = (d.xy + t) / 64.0f;
+        float side = a.z + boxSize.z * 0.5f >= 0.0f ? 1.0f : -1.0f;
+        vec3 q = a.xyz - b.w + unit * (boxSize + 2.0f * b.w);
+        q = poseMob(q - c.xyz, int(a.w + 0.5f), c.w, side, player) + c.xyz;
+        vec3 m = poseMob(n, int(a.w + 0.5f), c.w, side, player);
+        if (player.tint.w > 0.5f) { // dead: on its side
+            q = rotateX(q, kPi * 0.5f) + vec3(0.0f, 4.0f, 0.0f);
+            m = rotateX(m, kPi * 0.5f);
+        }
+        q *= kPixel * scale;
+        worldPos = player.feet.xyz + rotateY(q, player.feet.w);
+        normal = rotateY(m, player.feet.w);
+        gl_Position = frame.viewProj * vec4(worldPos, 1.0f);
+        if (box >= MOB_MAX_BOXES || all(equal(boxSize, vec3(0.0f)))) gl_Position = vec4(0.0f, 0.0f, 0.0f, 1.0f); // unused
+        return;
+    }
     uv = ((outer ? kOuterUV[part] : kInnerUV[part]) + texel) / 64.0f;
     float inflate = outer ? (part == 0 ? 0.5f : 0.25f) : 0.0f;
     vec3 pivot = kPartPivot[part];
@@ -93,10 +151,8 @@ void main() {
         p = rotateX(p, kPi * 0.5f) + vec3(0.0f, 4.0f, 0.0f);
         n = rotateX(n, kPi * 0.5f);
     }
-    p *= kPixel;
+    p *= kPixel * scale;
     worldPos = player.feet.xyz + rotateY(p, player.feet.w);
     normal = rotateY(n, player.feet.w);
-    tint = player.tint.rgb;
-    skinLayer = player.head.z;
     gl_Position = frame.viewProj * vec4(worldPos, 1.0f);
 }

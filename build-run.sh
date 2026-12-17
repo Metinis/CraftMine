@@ -2,7 +2,8 @@
 # Builds CraftMine and runs it, on macOS and Linux. On Windows use build-run.ps1.
 #
 # Usage:
-#   ./build-run.sh              # Release build, hybrid ray tracing
+#   ./build-run.sh              # Release build, shadow cascades (F6 cascades, F7 hybrid ray tracing, F8 path tracing)
+#   ./build-run.sh --hybrid     # start in hybrid ray tracing mode
 #   ./build-run.sh --vulkan     # use Vulkan on macOS too (needs the Vulkan SDK; Linux always does)
 #   ./build-run.sh --pt         # start in path tracing mode (only with Metal)
 #   ./build-run.sh --debug      # Debug build
@@ -27,6 +28,7 @@ for arg in "$@"; do
     case "$arg" in
         --vulkan)         export CRAFTMINE_RENDERER=vulkan; CMAKE_ARGS+=(-DCRAFTMINE_VULKAN=ON) ;;
         --pt|--pathtrace) export CRAFTMINE_RENDER_MODE=pathtrace ;;
+        --hybrid)         export CRAFTMINE_RENDER_MODE=hybrid ;;
         --debug)          BUILD_TYPE="Debug" ;;
         --validate)       export MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 CRAFTMINE_VALIDATE=1 ;;
         --steam)          CMAKE_ARGS+=(-DCRAFTMINE_STEAM=ON) ;;

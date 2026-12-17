@@ -20,7 +20,7 @@ class Menu {
 public:
     explicit Menu(Game& game);
 
-    enum class Screen { None, Main, Multiplayer, Host, JoinFriend, JoinAddress, Connecting, Message, Pause, Invite };
+    enum class Screen { None, Main, Multiplayer, Host, JoinFriend, JoinAddress, Connecting, Message, Pause, Invite, NewWorld };
     void open(Screen newScreen);
     void close() { open(Screen::None); }
     void showMessage(const std::string& text, bool wasPlaying); // why a session ended; leads to the main menu

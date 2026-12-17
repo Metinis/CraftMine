@@ -67,6 +67,31 @@ namespace {
         }];
     }
 
+    // CRAFTMINE_SCREENSHOT_UI=<file.png>: the finished frame with the GUI (BGRA8 drawable).
+    void captureDrawable(id<MTLCommandBuffer> cb, id<MTLTexture> texture, const std::string& path) {
+        const NSUInteger w = texture.width, h = texture.height;
+        const NSUInteger bytesPerRow = w * 4;
+        id<MTLBuffer> readback = [gfx::context().device newBufferWithLength:bytesPerRow * h options:MTLResourceStorageModeShared];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(w, h, 1) toBuffer:readback destinationOffset:0
+       destinationBytesPerRow:bytesPerRow destinationBytesPerImage:bytesPerRow * h];
+        [blit endEncoding];
+        const std::string file = path;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+            const auto* src = static_cast<const unsigned char*>(readback.contents);
+            std::vector<unsigned char> rgba(w * h * 4);
+            for (NSUInteger i = 0; i < w * h; ++i) {
+                rgba[i * 4 + 0] = src[i * 4 + 2];
+                rgba[i * 4 + 1] = src[i * 4 + 1];
+                rgba[i * 4 + 2] = src[i * 4 + 0];
+                rgba[i * 4 + 3] = 255;
+            }
+            stbi_write_png(file.c_str(), static_cast<int>(w), static_cast<int>(h), 4, rgba.data(), static_cast<int>(w * 4));
+            std::cout << "[Renderer] UI screenshot written to " << file << std::endl;
+        }];
+    }
+
     void dispatch2D(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> pso, int width, int height) {
         [enc setComputePipelineState:pso];
         const NSUInteger w = pso.threadExecutionWidth;
@@ -240,6 +265,10 @@ struct gfx::MetalRenderer::State {
     int halfWidth = 0;
     int halfHeight = 0;
     id<MTLTexture> scene = nil;       // lit scene before post processing
+    // Shadow cascades mode: 2x2 cascades of 1 - depth from the sun, and the depth buffer to draw them.
+    id<MTLTexture> shadowAtlas = nil;
+    id<MTLTexture> shadowDepth = nil;
+    bool blockLightCleared = false; // cascades: the water's block light texture holds "none"
     id<MTLTexture> ptAccumulation = nil;
     // Path tracer outputs / MetalFX denoiser inputs (path tracing resolution)
     id<MTLTexture> ptColor = nil;        // linear HDR radiance
@@ -281,7 +310,8 @@ struct gfx::MetalRenderer::State {
         }
         for (id<MTLTexture> __strong* pair : {blockLight, blockLightFiltered, shadowAOFiltered}) {
             for (int i = 0; i < 2; ++i) {
-                pair[i] = makeTexture(MTLPixelFormatRGBA16Float, halfWidth, halfHeight, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+                pair[i] = makeTexture(MTLPixelFormatRGBA16Float, halfWidth, halfHeight,
+                                      MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget);
             }
         }
         reflectionTrace = makeTexture(kSceneFormat, halfWidth, halfHeight, rt);
@@ -291,6 +321,7 @@ struct gfx::MetalRenderer::State {
         }
         reflectionHistoryFrames = 0;
         lightHistoryValid = false;
+        blockLightCleared = false;
         scene = makeTexture(kSceneFormat, w, h, rt | MTLTextureUsageShaderWrite);
 
         ptWidth = std::max(1, static_cast<int>(static_cast<float>(w) * SceneRenderer::pathTraceScale));
@@ -456,7 +487,7 @@ namespace gfx {
         if (timePasses) {
             // Every pass runs each frame except those that depend on the mode or on visible water.
             uint32_t encodedPasses = (1u << PassCount) - 1u;
-            if (mode != RenderMode::Hybrid) encodedPasses &= ~(1u << PassComposite);
+            if (mode == RenderMode::PathTrace) encodedPasses &= ~(1u << PassComposite);
             if (!simulateWaves) encodedPasses &= ~(1u << PassWaves);
             if (!input.shadeWater) encodedPasses &= ~(1u << PassReflect);
             [cb addCompletedHandler:^(id<MTLCommandBuffer>) { gPassTimers.resolve(thisFrame, encodedPasses); }];
@@ -472,7 +503,7 @@ namespace gfx {
 
         // --- 1. G-buffer (path tracing only needs depth, to hide the outline and players) --
         {
-            const bool hybrid = mode == RenderMode::Hybrid;
+            const bool hybrid = mode != RenderMode::PathTrace; // hybrid and cascades shade a G-buffer
             MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
             id<MTLTexture> targets[3] = {s.gDistance, s.gNormal, s.gAlbedo};
             for (int i = 0; i < (hybrid ? 3 : 0); ++i) {
@@ -526,8 +557,83 @@ namespace gfx {
             [enc endEncoding];
         }
 
-        // --- 2. Ray traced lighting -------------------------------------------------
-        {
+        // --- 2. Lighting ---------------------------------------------------------------
+        if (mode == RenderMode::Cascades) {
+            s.lightHistoryValid = false; // the hybrid history is stale when switching back
+            // The water reads the block light of the hybrid mode: no light, open sky.
+            if (!s.blockLightCleared) {
+                MTLRenderPassDescriptor* clear = [MTLRenderPassDescriptor renderPassDescriptor];
+                clear.colorAttachments[0].texture = s.blockLightFiltered[1];
+                clear.colorAttachments[0].loadAction = MTLLoadActionClear;
+                clear.colorAttachments[0].storeAction = MTLStoreActionStore;
+                clear.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+                [[cb renderCommandEncoderWithDescriptor:clear] endEncoding];
+                s.blockLightCleared = true;
+            }
+            if (s.shadowAtlas == nil) {
+                s.shadowAtlas = makeTexture(MTLPixelFormatR32Float, 2 * SHADOW_TILE, 2 * SHADOW_TILE, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+                s.shadowDepth = makeTexture(MTLPixelFormatDepth32Float, 2 * SHADOW_TILE, 2 * SHADOW_TILE, MTLTextureUsageRenderTarget);
+            }
+            // The sun's view of the world, one cascade per tile of the atlas.
+            MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = s.shadowAtlas;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            pass.depthAttachment.texture = s.shadowDepth;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            pass.depthAttachment.clearDepth = 1.0;
+            if (timePasses) gPassTimers.attach(pass, PassTrace, thisFrame);
+            id<MTLRenderCommandEncoder> shadows = [cb renderCommandEncoderWithDescriptor:pass];
+            shadows.label = @"Shadow cascades";
+            gfx::PipelineDesc opaque;
+            opaque.vertex = "shadow_vs";
+            opaque.fragment = "shadow_fs";
+            opaque.colorFormats[0] = MTLPixelFormatR32Float;
+            opaque.depthFormat = MTLPixelFormatDepth32Float;
+            gfx::PipelineDesc cutout = opaque;
+            cutout.fragment = "shadow_cutout_fs";
+            [shadows setDepthStencilState:c.depthLessEqualWrite];
+            [shadows setCullMode:MTLCullModeNone];
+            [shadows setFragmentTexture:atlas atIndex:0];
+            gfx::setActiveEncoder(shadows, MTLPixelFormatR32Float, MTLPixelFormatDepth32Float);
+            for (int i = 0; i < SHADOW_CASCADES && input.drawShadowCasters; ++i) {
+                const double x = (i % 2) * SHADOW_TILE, y = (i / 2) * SHADOW_TILE;
+                [shadows setViewport:(MTLViewport){x, y, SHADOW_TILE, SHADOW_TILE, 0.0, 1.0}];
+                [shadows setScissorRect:(MTLScissorRect){static_cast<NSUInteger>(x), static_cast<NSUInteger>(y), SHADOW_TILE, SHADOW_TILE}];
+                ShadowDrawUniforms draw{};
+                draw.lightViewProj = input.cascades.lightViewProj[i];
+                draw.terrainLayer = u.terrainLayer;
+                [shadows setVertexBytes:&draw length:sizeof(draw) atIndex:BI_MODEL];
+                [shadows setFragmentBytes:&draw length:sizeof(draw) atIndex:BI_MODEL];
+                [shadows setRenderPipelineState:gfx::renderPipeline(opaque)];
+                input.drawShadowCasters(gfx::ChunkLayer::Opaque, input.cascades.lightViewProj[i]);
+                [shadows setRenderPipelineState:gfx::renderPipeline(cutout)];
+                input.drawShadowCasters(gfx::ChunkLayer::Cutout, input.cascades.lightViewProj[i]);
+            }
+            gfx::setActiveEncoder(nil, MTLPixelFormatInvalid, MTLPixelFormatInvalid);
+            [shadows endEncoding];
+
+            MTLComputePassDescriptor* compositePass = [MTLComputePassDescriptor computePassDescriptor];
+            if (timePasses) gPassTimers.attach(compositePass, PassComposite, thisFrame);
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDescriptor:compositePass];
+            enc.label = @"Cascade composite";
+            FrameUniforms lit = u;
+            lit.blockLights = input.hasLights ? 1u : 0u;
+            [enc setBytes:&lit length:sizeof(lit) atIndex:BI_FRAME];
+            [enc setBytes:&input.cascades length:sizeof(input.cascades) atIndex:BI_MODEL];
+            [enc setBuffer:lights offset:0 atIndex:BI_LIGHTS];
+            [enc setTexture:s.gDistance atIndex:0];
+            [enc setTexture:s.gNormal atIndex:1];
+            [enc setTexture:s.gAlbedo atIndex:2];
+            [enc setTexture:s.shadowAtlas atIndex:3];
+            [enc setTexture:s.scene atIndex:4];
+            [enc setTexture:gfx::native(*input.sky) atIndex:5];
+            dispatch2D(enc, gfx::computePipeline("cascade_composite"), width, height);
+            [enc endEncoding];
+        } else {
+            s.blockLightCleared = false;
             MTLComputePassDescriptor* tracePass = [MTLComputePassDescriptor computePassDescriptor];
             if (timePasses) gPassTimers.attach(tracePass, PassTrace, thisFrame);
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDescriptor:tracePass];
@@ -742,7 +848,7 @@ namespace gfx {
         {
             MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
             pass.colorAttachments[0].texture = s.scene;
-            pass.colorAttachments[0].loadAction = mode == RenderMode::Hybrid ? MTLLoadActionLoad : MTLLoadActionDontCare;
+            pass.colorAttachments[0].loadAction = mode != RenderMode::PathTrace ? MTLLoadActionLoad : MTLLoadActionDontCare;
             pass.colorAttachments[0].storeAction = MTLStoreActionStore;
             pass.depthAttachment.texture = s.depth;
             pass.depthAttachment.loadAction = MTLLoadActionLoad;
@@ -912,6 +1018,10 @@ namespace gfx {
             input.drawUI();
             gfx::setActiveEncoder(nil, MTLPixelFormatInvalid, MTLPixelFormatInvalid);
             [enc endEncoding];
+            static const char* uiShot = std::getenv("CRAFTMINE_SCREENSHOT_UI");
+            static const uint64_t uiShotFrame = std::getenv("CRAFTMINE_SCREENSHOT_FRAME")
+                ? std::strtoull(std::getenv("CRAFTMINE_SCREENSHOT_FRAME"), nullptr, 10) : 600;
+            if (uiShot != nullptr && thisFrame == uiShotFrame) captureDrawable(cb, drawable.texture, uiShot);
             [cb presentDrawable:drawable];
         }
 

@@ -24,10 +24,14 @@
 #include "Entities/Herobrine.h"
 #include "Player/Survival.h"
 #include "Items/BulletHoles.h"
+#include "Items/ItemEntities.h"
 #include "WorldGen/DayCycle.h"
 #include <unordered_map>
 
 class Menu;
+class InventoryScreen;
+class Mobs;
+class Furnaces;
 
 class SceneRenderer {
 private:
@@ -43,13 +47,20 @@ private:
     glm::vec3 fogColor = glm::vec3(0.55f, 0.75f, 1.0f);
     float fogStart = 0.0f;
     float fogEnd = 0.0f;
+    float realFogEnd = 0.0f;      // where the real chunks end in the fog
+    bool distantTerrain = false;  // the LOD terrain is drawn (raster modes): the fog moves out to it
+public:
+    // false: the fog ends at the view distance as it used to, without distant terrain (/fog).
+    bool farFog = true;
+    void setFarFog(bool enabled);
+private:
 
     Camera& camera;
     Crosshair* ui;
     VersionText* versionText;
     TextRenderer* textRenderer;
 
-    RenderMode mode = RenderMode::Hybrid;
+    RenderMode mode = RenderMode::Cascades;
     bool wireframe = false;
 
     // Path tracer accumulation state
@@ -133,6 +144,11 @@ public:
     const Herobrine* herobrine = nullptr;
     const Survival* survival = nullptr;
     const BulletHoles* bulletHoles = nullptr;
+    const ItemEntities* itemEntities = nullptr;
+    const InventoryScreen* screen = nullptr;
+    const Mobs* mobs = nullptr;
+    Furnaces* furnaces = nullptr;
+    bool screenOpen = false; // the survival inventory, a crafting table or a furnace
     Chat* chat = nullptr;
     bool multiplayer = false;
     Menu* menu = nullptr;
@@ -169,7 +185,10 @@ public:
 
     void changeSlotToolbar(int slot) const;
 
-    void cycleRenderMode();
+    // F6 shadow cascades, F7 hybrid ray tracing, F8 path tracing.
+    void setRenderMode(RenderMode wanted);
+    static const char* modeName(RenderMode renderMode);
+    CascadeUniforms computeCascades(float aspect) const;
     RenderMode renderMode() const { return mode; }
     void toggleWireframe() { wireframe = !wireframe; }
     void toggleStats();

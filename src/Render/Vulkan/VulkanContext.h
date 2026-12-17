@@ -154,6 +154,8 @@ namespace gfx::vulkan {
         struct Attachment { const Image* image; bool clear; };
         void beginPass(std::initializer_list<Attachment> colors, const Image* depth, bool clearDepth);
         void endPass();
+        // Draws into a part of the open pass only (y down from the top, like the texture).
+        void setViewport(uint32_t x, uint32_t y, uint32_t width, uint32_t height) const;
         // Formats of the pass that is open, for UI pipelines.
         VkFormat passColor = VK_FORMAT_UNDEFINED;
         VkFormat passDepth = VK_FORMAT_UNDEFINED;

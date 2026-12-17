@@ -24,6 +24,10 @@
 #include "Player/Chat.h"
 #include "Entities/Herobrine.h"
 #include "Player/Survival.h"
+#include "Items/ItemEntities.h"
+#include "Items/Furnaces.h"
+#include "Entities/Mobs.h"
+#include "Player/InventoryScreen.h"
 #include "Items/BulletHoles.h"
 #include <random>
 #include "WorldGen/DayCycle.h"
@@ -58,6 +62,8 @@ public:
         bool lan = false;
     };
     void startSingleplayer();
+    // Keeps the current local world as a backup and starts a new one.
+    void startNewWorld();
     void startHosting(const HostOptions& options); // also while already playing in the own world
     void joinAddress(const std::string& address);  // host or host:port
     void joinLobby(uint64_t lobby);
@@ -91,6 +97,10 @@ public:
 
     // Attacks the player under the crosshair. Returns false if there is none, or a block is in front.
     bool attackPlayer();
+    // A mob under the crosshair within reach: hit it (left click). True if one was there.
+    bool attackMob();
+    void hitMob(uint32_t id, float damage);
+    Mobs mobs;
 
     // Herobrine appears near this player now (F8 and /herobrine, for testing). Returns what happened.
     std::string summonHerobrine();
@@ -98,6 +108,16 @@ public:
     bool hitHerobrine(float reach = 5.0f);
     Herobrine herobrine;
     Survival survival;
+    ItemEntities itemEntities;
+    Furnaces furnaces;
+    InventoryScreen screen;
+    // The survival inventory, a crafting table or a furnace. The cursor is free while one is open.
+    void openScreen(InventoryScreen::Mode mode, const glm::ivec3& block = glm::ivec3(0));
+    void closeScreen();
+    // Right click: opens a crafting table or furnace under the crosshair. True if it did.
+    bool useBlock();
+    // Right click with food in survival: heals. True if eaten.
+    bool eat();
     BulletHoles bulletHoles;
 
     // Left click with the pistol: a shot along the view. False if no pistol is held.
@@ -137,8 +157,14 @@ private:
     void updateLocalHealth();
     double localRespawnTime = 0.0;
     double localLastDamage = -1e9;
-    double localNextRegeneration = 0.0;
     void mine(float deltaTime);   // survival: holding the button on a block
+    int heldDamage() const;       // damage of a hit with the held item
+    float furnaceSaveTimer = 0.0f;
+    float mobSendTimer = 0.0f;
+    void updateMobs(float deltaTime);
+    void handleMobEvents(const Mobs::Events& events);
+    void explode(const glm::vec3& center, float radius);
+    void wearWeapon();
     float mineSwingTimer = 0.0f;
     double lastSurroundingsDamage = -100.0; // sent; the next health drop isn't from a player
     std::mt19937 random{std::random_device{}()};

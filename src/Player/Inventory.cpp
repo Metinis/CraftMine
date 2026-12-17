@@ -29,6 +29,14 @@ Inventory::Inventory(Toolbar& _toolbar) : toolbar(_toolbar){
     positionBuffer.setData(vertices);
     uvBuffer.setData(UVCoords);
 
+    for (const auto& [id, type] : BlockIDMap) {
+        if (id != 0 && !Items::isItem(static_cast<unsigned char>(id))) entries.push_back(static_cast<unsigned char>(id));
+    }
+    std::sort(entries.begin(), entries.end());
+    for (int id = Items::PISTOL; id <= Items::LAST_ITEM; ++id) {
+        if (Items::isKnown(static_cast<unsigned char>(id))) entries.push_back(static_cast<unsigned char>(id));
+    }
+
     loadItemsRendering();
 
 }
@@ -45,6 +53,13 @@ void Inventory::loadItemsRendering() {
     itemBrightnessBuffer.setData(itemBrightness);
     itemIndices.setData(indices);
 }
+void Inventory::scroll(const float amount) {
+    const int next = std::clamp(scrollRow - (amount > 0.0f ? 1 : amount < 0.0f ? -1 : 0), 0, maxScroll());
+    if (next == scrollRow) return;
+    scrollRow = next;
+    loadItemsRendering();
+}
+
 void Inventory::loadItemsRenderingInv(){
     for(int i = 0; i < 9; i++){
         for(int j = 1; j < 9; j++){
@@ -67,11 +82,10 @@ void Inventory::addItemDataToBuffers(int i, int j){
     glm::mat4 rotationY = glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f,1.0f, 0.0f));
 
 
-    if (i == 8 && j == 8) inventorySlots[i][j-1] = Items::PISTOL; // the free last slot; drawn as an icon
-    if((i * 8 + j) < BlockIDMap.size()){
-
-        inventorySlots[i][j-1] = i * 8 + j;
-        if(getItemAtSlot(i, j-1) != 0 && !Block::hasCustomMesh(getItemAtSlot(i, j-1))) {
+    const size_t entry = static_cast<size_t>((i + scrollRow) * 8 + (j - 1));
+    inventorySlots[i][j-1] = entry < entries.size() ? entries[entry] : 0;
+    if (inventorySlots[i][j-1] != 0 && !Items::isItem(inventorySlots[i][j-1])) { // items: icons, see renderItems
+        if(!Block::hasCustomMesh(getItemAtSlot(i, j-1))) {
             FaceData faceDataFront = Block::GetFace(CraftMine::Faces::FRONT, BlockIDMap[getItemAtSlot(i, j-1)],
                                                     blockCenter);
             FaceData faceDataRight = Block::GetFace(CraftMine::Faces::RIGHT, BlockIDMap[getItemAtSlot(i, j-1)],

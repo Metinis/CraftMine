@@ -102,7 +102,8 @@ namespace gfx::vulkan {
 
         void setChunkBlocks(const glm::ivec2& chunkPosition, const unsigned char* blocks) override { octree.setChunk(chunkPosition, blocks); }
 
-        bool supports(const RenderMode mode) const override { return mode == RenderMode::Hybrid; }
+        // Path tracing needs Metal (MetalFX denoises it); the shadow cascades and the hybrid mode run everywhere.
+        bool supports(const RenderMode mode) const override { return mode == RenderMode::Hybrid || mode == RenderMode::Cascades; }
 
         void resize(const int newWidth, const int newHeight) override {
             width = newWidth;
@@ -198,6 +199,7 @@ namespace gfx::vulkan {
         }
 
         double renderFrame(const FrameInput& input) override;
+        void renderCascades(const FrameInput& input, const Slice& frame);
 
         Stats takeStats() override {
             Stats s = std::exchange(stats, Stats());
@@ -237,13 +239,16 @@ namespace gfx::vulkan {
         int reflectionIndex = 0;
         uint32_t reflectionHistoryFrames = 0;
         Image scene; // lit scene before post processing
+        // Shadow cascades mode: 2x2 cascades of 1 - depth from the sun, and the depth buffer to draw them.
+        Image shadowAtlas, shadowDepth;
 
         Stats stats;
         double passMilliseconds[PassCount] = {};
 
         std::vector<Image*> targets() {
             return {&gDistance, &gNormal, &gAlbedo, &depth, &shadowAO[0], &shadowAO[1], &blockLight[0], &blockLight[1], &blockLightFiltered[0],
-                    &blockLightFiltered[1], &shadowAOFiltered[0], &shadowAOFiltered[1], &waterSurface, &waterShadow, &waterSurfaceHalf, &waterDepthHalf, &reflectionTrace, &reflections[0], &reflections[1], &scene};
+                    &blockLightFiltered[1], &shadowAOFiltered[0], &shadowAOFiltered[1], &waterSurface, &waterShadow, &waterSurfaceHalf, &waterDepthHalf, &reflectionTrace, &reflections[0], &reflections[1], &scene,
+                    &shadowAtlas, &shadowDepth};
         }
 
         static const Image& native(const Texture& t) { return static_cast<const VulkanTexture*>(t.impl.get())->image; }
@@ -327,6 +332,8 @@ namespace gfx::vulkan {
         waterDepthHalf = half(kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
         reflectionTrace = half(kSceneFormat, computed);
         scene = full(kSceneFormat, drawn | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        shadowAtlas = c.createImage(kDistanceFormat, 2 * SHADOW_TILE, 2 * SHADOW_TILE, drawn);
+        shadowDepth = c.createImage(kDepthFormat, 2 * SHADOW_TILE, 2 * SHADOW_TILE, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
         for (const Image* image : targets()) c.transition(*image, VK_IMAGE_LAYOUT_UNDEFINED, image->layout);
         // History that was never written must not be used, but it is read.
         const VkClearColorValue zero{};
@@ -436,6 +443,58 @@ namespace gfx::vulkan {
         c.sync(kCopy, kRaster | kCompute);
     }
 
+    // Shadow cascades mode: the sun's view of the world into the shadow atlas, then the lighting of
+    // the G-buffer with it and with the light grid (see cascade_composite.comp). No ray tracing.
+    void VulkanBackend::renderCascades(const FrameInput& input, const Slice& frame) {
+        const Samplers& samplers = c.samplers();
+        const Image& atlas = native(*input.terrain);
+        const auto begin = [&](const Pass pass) { if (input.measure) c.timestamp(pass * 2); };
+        const auto end = [&](const Pass pass) { if (input.measure) c.timestamp(pass * 2 + 1); };
+        lightHistoryValid = false; // the hybrid history is stale when switching back
+
+        begin(PassTrace);
+        c.sync(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, kRaster); // the previous frame may still read the atlas
+        c.beginPass({{&shadowAtlas, true}}, &shadowDepth, true);
+        PipelineDesc shadow;
+        shadow.vertex = "shadow.vert";
+        shadow.layout = VertexLayout::Chunk;
+        shadow.colorFormats[0] = kDistanceFormat;
+        shadow.depthFormat = kDepthFormat;
+        shadow.depth = Depth::LessEqualWrite;
+        shadow.cull = false;
+        const Bindings shadowBindings{Binding::sampled(atlas, samplers.nearestRepeat)};
+        for (int i = 0; i < SHADOW_CASCADES && input.drawShadowCasters; ++i) {
+            c.setViewport(static_cast<uint32_t>(i % 2) * SHADOW_TILE, static_cast<uint32_t>(i / 2) * SHADOW_TILE, SHADOW_TILE, SHADOW_TILE);
+            ShadowDrawUniforms draw{};
+            draw.lightViewProj = input.cascades.lightViewProj[i];
+            draw.terrainLayer = input.uniforms.terrainLayer;
+            shadow.fragment = "shadow.frag";
+            c.bind(shadow, shadowBindings, &draw, sizeof(draw));
+            input.drawShadowCasters(ChunkLayer::Opaque, input.cascades.lightViewProj[i]);
+            shadow.fragment = "shadow_cutout.frag";
+            c.bind(shadow, shadowBindings, &draw, sizeof(draw));
+            input.drawShadowCasters(ChunkLayer::Cutout, input.cascades.lightViewProj[i]);
+        }
+        c.endPass();
+        c.sync(kRaster, kCompute);
+        end(PassTrace);
+
+        begin(PassComposite);
+        FrameUniforms lit = input.uniforms;
+        lit.blockLights = input.hasLights ? 1u : 0u;
+        const Slice litFrame = c.upload(lit);
+        const Slice cascades = c.upload(input.cascades);
+        // Without lamps the light grid may not exist; the shader doesn't read it then.
+        const Binding lights = input.lights.valid() ? Binding::storage(native(input.lights)) : Binding::storage(materials);
+        c.dispatch("cascade_composite.comp", {Binding::uniform(litFrame), Binding::sampled(native(*input.sky), samplers.sky),
+                                              Binding::sampled(gDistance, samplers.nearestClamp), Binding::sampled(gNormal, samplers.nearestClamp),
+                                              Binding::sampled(gAlbedo, samplers.nearestClamp), Binding::sampled(shadowAtlas, samplers.nearestClamp),
+                                              lights, Binding::written(scene), Binding::uniform(cascades)},
+                   groups(width), groups(height));
+        c.sync(kCompute, kRaster | kCompute);
+        end(PassComposite);
+    }
+
     double VulkanBackend::renderFrame(const FrameInput& input) {
         const Samplers& samplers = c.samplers();
         const Image& atlas = native(*input.terrain);
@@ -492,64 +551,68 @@ namespace gfx::vulkan {
         c.sync(kRaster, kCompute);
         end(PassGBuffer);
 
-        // --- 2. Lighting at half resolution ------------------------------------------
-        begin(PassTrace);
-        const Image& history = shadowAO[historyIndex];
-        const Image& lightHistory = blockLight[historyIndex];
-        historyIndex ^= 1;
-        const Image& current = shadowAO[historyIndex];
-        const Image& currentLight = blockLight[historyIndex];
-        const Slice lighting = c.upload(input.lightingUniforms(halfWidth, halfHeight, lightHistoryValid));
-        lightHistoryValid = true;
+        if (input.mode == RenderMode::Cascades) {
+            renderCascades(input, frame);
+        } else {
+            // --- 2. Lighting at half resolution (hybrid) ---------------------------------
+            begin(PassTrace);
+            const Image& history = shadowAO[historyIndex];
+            const Image& lightHistory = blockLight[historyIndex];
+            historyIndex ^= 1;
+            const Image& current = shadowAO[historyIndex];
+            const Image& currentLight = blockLight[historyIndex];
+            const Slice lighting = c.upload(input.lightingUniforms(halfWidth, halfHeight, lightHistoryValid));
+            lightHistoryValid = true;
 
-        Bindings b = traceBindings(lighting, atlas);
-        for (const Image& image : {std::cref(gDistance), std::cref(gNormal), std::cref(history), std::cref(lightHistory), std::cref(blockLightFiltered[1])}) {
-            b.push_back(Binding::sampled(image, samplers.nearestClamp));
-        }
-        b.push_back(Binding::written(current));
-        b.push_back(Binding::written(currentLight));
-        c.dispatch("shadow_ao.comp", b, groups(halfWidth), groups(halfHeight));
-        c.sync(kCompute, kCompute);
-
-        // These two update a quarter of the 8x8 tiles per frame, see scheduledPixel().
-        const uint32_t scheduledTiles = static_cast<uint32_t>(halfWidth + 31) / 32;
-        b = traceBindings(lighting, atlas);
-        b.push_back(Binding::sampled(gNormal, samplers.nearestClamp));
-        b.push_back(Binding::sampled(current, samplers.nearestClamp));
-        b.push_back(Binding::written(currentLight));
-        c.dispatch("sky_light.comp", b, scheduledTiles, groups(halfHeight));
-        c.sync(kCompute, kCompute);
-        if (input.hasLights) {
-            b.push_back(Binding::storage(lights));
-            c.dispatch("block_light.comp", b, scheduledTiles, groups(halfHeight));
+            Bindings b = traceBindings(lighting, atlas);
+            for (const Image& image : {std::cref(gDistance), std::cref(gNormal), std::cref(history), std::cref(lightHistory), std::cref(blockLightFiltered[1])}) {
+                b.push_back(Binding::sampled(image, samplers.nearestClamp));
+            }
+            b.push_back(Binding::written(current));
+            b.push_back(Binding::written(currentLight));
+            c.dispatch("shadow_ao.comp", b, groups(halfWidth), groups(halfHeight));
             c.sync(kCompute, kCompute);
-        }
 
-        const Image* filterInput = &currentLight;
-        const Image* guide = &current;
-        // Lamp light is the noisiest. The last pass only matters while places come into view.
-        // The result ends in [1].
-        const int passes = input.framesSinceMotion < 30 ? 3 : 2;
-        for (int pass = 0; pass < passes; ++pass) {
-            const int stepSize = input.hasLights ? (pass == 0 ? 1 : pass == 1 ? 3 : 9) : (pass == 0 ? 0 : pass == 1 ? 2 : 6);
-            const int i = (passes - pass) % 2;
-            c.dispatch("light_filter.comp", {Binding::uniform(lighting), Binding::sampled(*filterInput, samplers.nearestClamp),
-                                             Binding::sampled(*guide, samplers.nearestClamp), Binding::written(blockLightFiltered[i]),
-                                             Binding::written(shadowAOFiltered[i])},
-                       groups(halfWidth), groups(halfHeight), &stepSize, sizeof(stepSize));
+            // These two update a quarter of the 8x8 tiles per frame, see scheduledPixel().
+            const uint32_t scheduledTiles = static_cast<uint32_t>(halfWidth + 31) / 32;
+            b = traceBindings(lighting, atlas);
+            b.push_back(Binding::sampled(gNormal, samplers.nearestClamp));
+            b.push_back(Binding::sampled(current, samplers.nearestClamp));
+            b.push_back(Binding::written(currentLight));
+            c.dispatch("sky_light.comp", b, scheduledTiles, groups(halfHeight));
             c.sync(kCompute, kCompute);
-            filterInput = &blockLightFiltered[i];
-            guide = &shadowAOFiltered[i];
-        }
-        end(PassTrace);
+            if (input.hasLights) {
+                b.push_back(Binding::storage(lights));
+                c.dispatch("block_light.comp", b, scheduledTiles, groups(halfHeight));
+                c.sync(kCompute, kCompute);
+            }
 
-        begin(PassComposite);
-        c.dispatch("composite.comp", {Binding::uniform(frame), Binding::sampled(sky, samplers.sky), Binding::sampled(gDistance, samplers.nearestClamp),
-                                      Binding::sampled(gNormal, samplers.nearestClamp), Binding::sampled(gAlbedo, samplers.nearestClamp),
-                                      Binding::sampled(*guide, samplers.nearestClamp), Binding::sampled(blockLightFiltered[1], samplers.nearestClamp),
-                                      Binding::written(scene)}, groups(width), groups(height));
-        c.sync(kCompute, kRaster | kCompute);
-        end(PassComposite);
+            const Image* filterInput = &currentLight;
+            const Image* guide = &current;
+            // Lamp light is the noisiest. The last pass only matters while places come into view.
+            // The result ends in [1].
+            const int passes = input.framesSinceMotion < 30 ? 3 : 2;
+            for (int pass = 0; pass < passes; ++pass) {
+                const int stepSize = input.hasLights ? (pass == 0 ? 1 : pass == 1 ? 3 : 9) : (pass == 0 ? 0 : pass == 1 ? 2 : 6);
+                const int i = (passes - pass) % 2;
+                c.dispatch("light_filter.comp", {Binding::uniform(lighting), Binding::sampled(*filterInput, samplers.nearestClamp),
+                                                 Binding::sampled(*guide, samplers.nearestClamp), Binding::written(blockLightFiltered[i]),
+                                                 Binding::written(shadowAOFiltered[i])},
+                           groups(halfWidth), groups(halfHeight), &stepSize, sizeof(stepSize));
+                c.sync(kCompute, kCompute);
+                filterInput = &blockLightFiltered[i];
+                guide = &shadowAOFiltered[i];
+            }
+            end(PassTrace);
+
+            begin(PassComposite);
+            c.dispatch("composite.comp", {Binding::uniform(frame), Binding::sampled(sky, samplers.sky), Binding::sampled(gDistance, samplers.nearestClamp),
+                                          Binding::sampled(gNormal, samplers.nearestClamp), Binding::sampled(gAlbedo, samplers.nearestClamp),
+                                          Binding::sampled(*guide, samplers.nearestClamp), Binding::sampled(blockLightFiltered[1], samplers.nearestClamp),
+                                          Binding::written(scene)}, groups(width), groups(height));
+            c.sync(kCompute, kRaster | kCompute);
+            end(PassComposite);
+        }
 
         // Before the water, which writes depth and would hide outlines below the surface.
         const bool decals = input.hasOutline || input.hasCrack || !input.bulletHoles.empty();
@@ -631,7 +694,7 @@ namespace gfx::vulkan {
             }
             c.sync(kRaster, kCompute | kRaster);
 
-            b = traceBindings(frame, atlas);
+            Bindings b = traceBindings(frame, atlas);
             b.push_back(Binding::sampled(waterSurface, samplers.nearestClamp));
             b.push_back(Binding::written(waterShadow));
             c.dispatch("water_shadow.comp", b, groups(width), groups(height));

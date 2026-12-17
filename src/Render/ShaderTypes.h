@@ -47,6 +47,12 @@ static_assert(sizeof(cm_float4x4) == 64 && sizeof(cm_float2) == 8 && sizeof(cm_f
 // Render modes (cycled with F6)
 #define RENDER_MODE_HYBRID 0u
 #define RENDER_MODE_PATHTRACE 1u
+#define RENDER_MODE_CASCADES 2u   // raster G-buffer + cascaded sun shadow maps, no ray tracing
+
+// Cascaded shadow maps: SHADOW_CASCADES square tiles of SHADOW_TILE texels in a 2x2 atlas. The
+// atlas stores 1 - depth from the light (so that clearing to 0 means "nothing in the way").
+#define SHADOW_CASCADES 4
+#define SHADOW_TILE 2048
 
 // Instance masks for ray tracing
 #define RT_MASK_SOLID 1u
@@ -209,6 +215,7 @@ struct LightGrid {
 #define PLAYER_VERTEX_COUNT 432
 #define PLAYER_SKIN_STEVE 0
 #define PLAYER_SKIN_HEROBRINE 1
+#include "MobModels.h" // MOB_MODEL_*, the other skin layers and the mob box table
 // Skin texels with an alpha just below 1 glow (Herobrine's eyes).
 #define PLAYER_GLOW_ALPHA 0.999f
 struct PlayerInstance {
@@ -216,7 +223,8 @@ struct PlayerInstance {
     cm_float4 pose;  // x = walk phase, y = walk amount 0..1, z = head pitch in radians, w = arm swing 0..1 (1 = idle)
     cm_float4 tint;  // rgb multiplies the skin (red when hurt), w = 1 if dead (lies on its side)
     cm_float4 head;  // x = head yaw relative to the body in radians, y = sneaking 0..1, z = skin layer (PLAYER_SKIN_*),
-                     //     w = 1 while holding the pistol (the right arm aims)
+                     //     w = 1 while holding the pistol (the right arm aims), 2 = arms held forward (zombie)
+    cm_float4 model; // x = model (MOB_MODEL_*, 0 = the player's), y = scale (0 means 1), z = white flash 0..1
 };
 
 // A block being broken: a cube over it with a crack texture of the terrain atlas (36 generated vertices).
@@ -229,6 +237,23 @@ struct CrackUniforms {
 struct BulletHoleInstance {
     cm_float4 position; // xyz = on the face, w = opacity
     cm_float4 normal;   // xyz = of the face, w = turn of the mark in radians
+};
+
+// Drawing the shadow casters of one cascade.
+struct ShadowDrawUniforms {
+    cm_float4x4 lightViewProj; // world -> the cascade's clip space (depth 0..1)
+    cm_uint terrainLayer;      // for alpha tested leaves
+    cm_uint pad0;
+    cm_uint pad1;
+    cm_uint pad2;
+};
+
+// Lighting with the cascades (cascade composite pass).
+struct CascadeUniforms {
+    cm_float4x4 lightViewProj[SHADOW_CASCADES];
+    cm_float4 splits;      // far end of each cascade, as distance from the camera
+    cm_float4 texelWorld;  // size of a shadow map texel in blocks, per cascade
+    cm_float4 depthScale;  // 1 / depth range of each cascade in blocks (for the bias)
 };
 
 struct ModelUniforms {

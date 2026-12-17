@@ -1120,6 +1120,14 @@ namespace gfx::vulkan {
         inPass = true;
     }
 
+    void Context::setViewport(const uint32_t x, const uint32_t y, const uint32_t width, const uint32_t height) const {
+        // Upside down as in beginPass: clip space y up, the top of the rectangle at y.
+        const VkViewport viewport{static_cast<float>(x), static_cast<float>(y + height), static_cast<float>(width), -static_cast<float>(height), 0.0f, 1.0f};
+        const VkRect2D scissor{{static_cast<int32_t>(x), static_cast<int32_t>(y)}, {width, height}};
+        vkCmdSetViewport(commands(), 0, 1, &viewport);
+        vkCmdSetScissor(commands(), 0, 1, &scissor);
+    }
+
     void Context::endPass() {
         vkCmdEndRendering(commands());
         inPass = false;

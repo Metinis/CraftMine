@@ -7,6 +7,7 @@
 #include "Game.h"
 #include "Paths.h"
 #include "Items/Items.h"
+#include "Network/MobPackets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,9 +40,13 @@ Game::Game(const LaunchOptions& options) : options(options) {
     keyProcessed = false;
     isFullscreen = false;
 
-    int x, y, width, height;
-    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
-    glfwGetMonitorWorkarea(monitor, &x, &y, &width, &height);
+    int x = 0, y = 0, width = 1280, height = 800;
+    // No monitor can be reported (a sleeping display, say): then a window of the default size.
+    if (GLFWmonitor* monitor = glfwGetPrimaryMonitor()) glfwGetMonitorWorkarea(monitor, &x, &y, &width, &height);
+    if (width <= 0 || height <= 0) {
+        width = 1280;
+        height = 800;
+    }
 
     window = glfwCreateWindow(width, height, "CraftMine", nullptr, nullptr);
 
@@ -64,6 +69,10 @@ Game::Game(const LaunchOptions& options) : options(options) {
     scene->herobrine = &herobrine;
     scene->survival = &survival;
     scene->bulletHoles = &bulletHoles;
+    scene->itemEntities = &itemEntities;
+    scene->screen = &screen;
+    scene->mobs = &mobs;
+    scene->furnaces = &furnaces;
     scene->chat = chat;
     world = new World(*camera, *scene, *player);
     player->world = world;
@@ -153,6 +162,36 @@ void Game::beginPlaying() {
     scene->resetLightHistory();
     world->UpdateViewDistance(newChunkPos);
     menu->close();
+    // Debug: CRAFTMINE_TEST_SCREEN=inventory|table|furnace opens that screen with some things to show.
+    if (const char* test = std::getenv("CRAFTMINE_TEST_SCREEN"); test != nullptr && std::string(test) == "creative") {
+        player->setGameMode(GameMode::Creative);
+        scene->inventoryOpen = true;
+        mouseInput->captureCursor(window, false);
+        const int rows = std::getenv("CRAFTMINE_TEST_SCROLL") ? std::atoi(std::getenv("CRAFTMINE_TEST_SCROLL")) : 0;
+        for (int i = 0; i < rows; ++i) player->inventory->scroll(-1.0f);
+    } else if (test != nullptr && player->survival()) {
+        const std::string which = test;
+        player->addItems(7, 12);
+        player->addItems(10, 30);
+        player->addItems(Items::COAL, 5);
+        player->addItems(Items::tool(Items::Material::Iron, Items::ToolType::Pickaxe), 1, 120);
+        player->addItems(Items::APPLE, 3);
+        player->addItems(22, 4);
+        if (which == "furnace") {
+            Furnaces::Furnace& f = furnaces.at(glm::ivec3(0, -100, 0));
+            f.input = ItemStack{22, 3, 0};
+            f.fuel = ItemStack{Items::COAL, 2, 0};
+            f.output = ItemStack{Items::IRON_INGOT, 5, 0};
+            f.burnLeft = 40.0f;
+            f.burnTotal = 80.0f;
+            f.cook = 6.0f;
+            openScreen(InventoryScreen::Mode::Furnace, glm::ivec3(0, -100, 0));
+        } else {
+            openScreen(which == "table" ? InventoryScreen::Mode::CraftingTable : InventoryScreen::Mode::Inventory);
+            // A pickaxe laid out in the grid, if it is the table.
+            screen.setMouse({0.52f, 0.47f});
+        }
+    }
 }
 
 void Game::openLocalWorld() {
@@ -163,7 +202,20 @@ void Game::openLocalWorld() {
     if (options.startTime) dayCycle.setTime(*options.startTime);
     if (options.freezeTime) dayCycle.running = false;
     resetPlayer();
+    furnaces.load(Paths::save("furnaces.bin"));
     beginPlaying();
+}
+
+void Game::startNewWorld() {
+    endSession(); // nothing of the old world is open any more
+    const std::string backup = World::backUpSave();
+    if (backup.rfind("Error", 0) == 0) {
+        returnToMenu(backup);
+        return;
+    }
+    std::cout << "[World] The old world is kept as " << backup << std::endl;
+    startSingleplayer();
+    chat->addMessage("", "New world, seed " + std::to_string(world->settings.seed) + ". The old one is kept as " + backup);
 }
 
 void Game::startSingleplayer() {
@@ -252,6 +304,11 @@ void Game::endSession() {
     remotePlayers.clear();
     herobrine = Herobrine();
     bulletHoles.clear();
+    itemEntities.clear();
+    mobs.clear();
+    if (screen.isOpen()) screen.open(InventoryScreen::Mode::Closed);
+    if (world->savingEnabled) furnaces.save(Paths::save("furnaces.bin"));
+    furnaces.clear();
     herobrinePlayTime = herobrineRollTimer = 0.0f;
     localPlayerId = 0;
     timeFromHost = false;
@@ -469,13 +526,14 @@ namespace {
             case DamageCause::Drowning: return "drowned";
             case DamageCause::Lava: return "tried to swim in lava";
             case DamageCause::Void: return "fell out of the world";
+            case DamageCause::Mob: return "was slain by a monster";
+            case DamageCause::Explosion: return "blew up";
+            case DamageCause::Arrow: return "was shot by a skeleton";
             default: return nullptr;
         }
     }
 
     constexpr double RESPAWN_SECONDS = 3.0;      // as the server
-    constexpr double REGENERATION_DELAY = 5.0;
-    constexpr double REGENERATION_SECONDS = 4.0;
 }
 
 void Game::processNetworkPackets() {
@@ -707,6 +765,56 @@ void Game::processNetworkPackets() {
             case PacketType::S2C_HEROBRINE_SUMMON:
                 summonHerobrine();
                 break;
+            case PacketType::S2C_MOB_STATES: {
+                MobPackets::Reader in(pkt.payload);
+                const uint16_t count = in.u16();
+                for (uint16_t i = 0; i < count && in.ok(); ++i) {
+                    Mobs::State state{};
+                    state.id = in.u32();
+                    const uint8_t type = in.u8();
+                    state.feet = in.vec3();
+                    state.yaw = in.f32();
+                    state.pitch = in.f32();
+                    state.health = in.u8();
+                    state.flags = in.u8();
+                    if (!in.ok() || type >= static_cast<uint8_t>(MobType::Count)) break;
+                    state.type = static_cast<MobType>(type);
+                    mobs.mirror(state);
+                }
+                break;
+            }
+            case PacketType::S2C_MOB_REMOVE: {
+                MobPackets::Reader in(pkt.payload);
+                const uint16_t count = in.u16();
+                for (uint16_t i = 0; i < count && in.ok(); ++i) {
+                    const uint32_t id = in.u32();
+                    if (in.ok()) mobs.removeMirror(id);
+                }
+                break;
+            }
+            case PacketType::S2C_MOB_HIT: {
+                MobPackets::Reader in(pkt.payload);
+                const uint32_t id = in.u32();
+                const float amount = in.f32();
+                const glm::vec3 from = in.vec3();
+                const uint32_t attacker = in.u32();
+                if (!in.ok()) break;
+                Mobs::Events events;
+                mobs.hit(id, amount, from, attacker, events);
+                handleMobEvents(events);
+                break;
+            }
+            case PacketType::S2C_MOB_DIED: {
+                MobPackets::Reader in(pkt.payload);
+                in.u32(); // the killer: us
+                const uint8_t type = in.u8();
+                const glm::vec3 at = in.vec3();
+                if (!in.ok() || type >= static_cast<uint8_t>(MobType::Arrow)) break;
+                Mobs::Events events;
+                mobs.dropsOf(static_cast<MobType>(type), at, events);
+                handleMobEvents(events);
+                break;
+            }
             case PacketType::S2C_PONG: {
                 break;
             }
@@ -766,9 +874,36 @@ std::string Game::runCommand(const std::string& command) {
     const std::string name = lowered(args[0]);
 
     if (name == "/help" || name == "/?") {
-        return "Commands: /tp <x y z | player>, /spawn, /list, /fly, /gamemode <survival|creative>, /give [player] <item> [count], /time [set|add|stop|start], /day, /night, /herobrine (F8)";
+        return "Commands: /tp <x y z | player>, /spawn, /list, /fly, /gamemode <survival|creative>, /give [player] <item> [count], /time [set|add|stop|start], /day, /night, /herobrine (F9), /summon <mob> [count], /seed, /fog [near|far]";
     }
     if (name == "/herobrine") return summonHerobrine();
+    if (name == "/summon") {
+        const std::optional<MobType> type = args.size() > 1 ? MobRules::byName(lowered(args[1])) : std::nullopt;
+        if (!type) return "Usage: /summon <pig|cow|sheep|zombie|skeleton|spider|creeper> [count]";
+        int count = 1;
+        if (args.size() > 2) count = std::atoi(args[2].c_str());
+        count = std::clamp(count, 1, 20);
+        const glm::vec3 feet = camera->position - glm::vec3(0.0f, RemotePlayer::HEIGHT, 0.0f);
+        const glm::vec3 ahead = glm::normalize(glm::vec3(camera->Front.x, 0.0f, camera->Front.z) + glm::vec3(1e-4f, 0.0f, 0.0f));
+        const glm::vec3 side(-ahead.z, 0.0f, ahead.x);
+        for (int i = 0; i < count; ++i) {
+            const glm::vec3 at = feet + ahead * (3.0f + static_cast<float>(i / 5) * 1.5f) + side * (static_cast<float>(i % 5) * 1.5f - 3.0f) +
+                                 glm::vec3(0.0f, 0.3f, 0.0f);
+            mobs.spawn(*type, at, multiplayerLink() != nullptr ? localPlayerId : 0);
+        }
+        return "Summoned " + std::to_string(count) + " " + MobRules::info(*type).name;
+    }
+    if (name == "/fog") {
+        const std::string choice = args.size() > 1 ? lowered(args[1]) : (scene->farFog ? "near" : "far");
+        if (choice != "near" && choice != "far") return "Usage: /fog [near|far]";
+        scene->setFarFog(choice == "far");
+        return choice == "far" ? "Far fog: distant terrain out to about 1.5 km" : "Near fog: the fog ends at the view distance, as it used to";
+    }
+    if (name == "/seed") {
+        if (world->remoteWorld) return "Only the host's game knows the seed";
+        if (world->settings.generator == World::Generator::Classic) return "This world has classic terrain (made before seeds). New World starts a seeded one";
+        return "Seed: " + std::to_string(world->settings.seed);
+    }
     if (name == "/give") {
         constexpr const char* usage = "Usage: /give [player] <item> [count], e.g. /give pistol or /give Bob stone 32";
         const auto isCount = [](const std::string& text) {
@@ -975,16 +1110,18 @@ void Game::updateLocalHealth() {
         teleport(World::SPAWN);
         return;
     }
-    if (player->health < 20.0f && now - localLastDamage > REGENERATION_DELAY && now >= localNextRegeneration) {
-        localNextRegeneration = now + REGENERATION_SECONDS;
-        player->health = std::min(player->health + 1.0f, 20.0f);
-    }
+    // No healing by itself, as in the old block games: food heals (Game::eat).
 }
 
 void Game::mine(const float deltaTime) {
     glm::ivec3 local;
     Chunk* chunk = nullptr;
     if (!world->RaycastBlockPos(camera->position, camera->Front, local, chunk) || chunk == nullptr) {
+        survival.stopMining();
+        return;
+    }
+    // A mob in front: no mining through it.
+    if (mobs.raycast(*world, camera->position, camera->Front, 4.5f)) {
         survival.stopMining();
         return;
     }
@@ -995,10 +1132,80 @@ void Game::mine(const float deltaTime) {
         mineSwingTimer = 0.0f;
         scene->heldItem->swing();
     }
-    if (!survival.mine(deltaTime, block, id)) return;
+    const unsigned char held = player->selectedStack().empty() ? 0 : player->selectedStack().id;
+    if (!survival.mine(deltaTime, block, id, held)) return;
     const unsigned char broken = world->BreakBlocks(camera->position, camera->Front);
-    const unsigned char drop = Survival::drop(broken);
-    if (broken != 0 && drop != 0 && !player->addItem(drop)) chat->addMessage("", "Your hotbar is full");
+    if (broken == 0) return;
+    if (broken == 28) { // a furnace: what it held falls out
+        for (const Player::ItemStack& stack : furnaces.remove(block)) itemEntities.spawn(glm::vec3(block), stack.id, stack.count, stack.damage);
+    }
+    // The drops pop out of the block; a tool wears by one use.
+    const uint32_t random = static_cast<uint32_t>(block.x * 73856093) ^ static_cast<uint32_t>(block.y * 19349663) ^
+                            static_cast<uint32_t>(block.z * 83492791) ^ static_cast<uint32_t>(glfwGetTime() * 1000.0);
+    for (const auto& [item, count] : Survival::drops(broken, held, random)) itemEntities.spawn(glm::vec3(block), item, count);
+    const Items::Info& tool = Items::info(held);
+    if (Items::isItem(held) && tool.durability > 0 && tool.tool != Items::ToolType::Sword) player->wearSelectedTool(1);
+    else if (Items::isItem(held) && tool.tool == Items::ToolType::Sword) player->wearSelectedTool(2);
+}
+
+void Game::openScreen(const InventoryScreen::Mode mode, const glm::ivec3& block) {
+    if (player->dead) return;
+    screen.open(mode, block);
+    survival.stopMining();
+    scene->screenOpen = true;
+    mouseInput->captureCursor(window, false);
+}
+
+void Game::closeScreen() {
+    if (!screen.isOpen()) return;
+    screen.close(*player, itemEntities, camera->position + camera->Front * 1.5f);
+    scene->screenOpen = false;
+    if (!menu->isOpen()) mouseInput->captureCursor(window, true);
+}
+
+bool Game::useBlock() {
+    glm::ivec3 local;
+    Chunk* chunk = nullptr;
+    if (!world->RaycastBlockPos(camera->position, camera->Front, local, chunk) || chunk == nullptr) return false;
+    const unsigned char id = chunk->GetBlockID(local);
+    const glm::ivec3 block(local.x + chunk->chunkPosition.x * Chunk::SIZE, local.y, local.z + chunk->chunkPosition.y * Chunk::SIZE);
+    if (id == 27) openScreen(InventoryScreen::Mode::CraftingTable, block);
+    else if (id == 28) openScreen(InventoryScreen::Mode::Furnace, block);
+    else return false;
+    return true;
+}
+
+bool Game::eat() {
+    if (!player->survival() || player->dead) return false;
+    const Player::ItemStack& stack = player->items[player->toolbar->slot];
+    if (stack.empty() || !Items::isFood(stack.id)) return false;
+    if (player->health >= 20.0f) {
+        chat->addMessage("", "You are not hungry");
+        return true;
+    }
+    const auto amount = static_cast<float>(Items::info(stack.id).food);
+    if (Connection* link = multiplayerLink(); link != nullptr && localPlayerId != 0) {
+        link->sendPacket(PacketType::C2S_HEAL, PacketSerializer::serializeDamage(amount, 0));
+    } else {
+        player->health = std::min(player->health + amount, 20.0f);
+    }
+    player->useSelectedItem();
+    scene->heldItem->swing();
+    return true;
+}
+
+int Game::heldDamage() const {
+    if (!player->survival()) return 4; // as before
+    const Player::ItemStack& stack = player->items[player->toolbar->slot];
+    return stack.empty() ? 1 : Items::info(stack.id).attack;
+}
+
+// After a hit: swords wear by one use, other tools by two.
+void Game::wearWeapon() {
+    if (!player->survival()) return;
+    const Player::ItemStack& stack = player->items[player->toolbar->slot];
+    if (stack.empty() || !Items::isItem(stack.id) || Items::info(stack.id).durability <= 0) return;
+    player->wearSelectedTool(Items::info(stack.id).tool == Items::ToolType::Sword ? 1 : 2);
 }
 
 std::string Game::summonHerobrine() {
@@ -1007,7 +1214,7 @@ std::string Game::summonHerobrine() {
     if (!herobrine.summon(*world, camera->position, camera->Front, scene->clearDistance())) return "Herobrine found no ground near you";
     herobrine.update(0.0f, *world, {{camera->position, camera->Front}}, false); // faces you
     sendHerobrine();
-    return "Herobrine summoned (F8)";
+    return "Herobrine summoned (F9)";
 }
 
 // One shot of the pistol along the view: the nearest of a block, a player or Herobrine is hit.
@@ -1043,11 +1250,17 @@ bool Game::shoot() {
             target = id;
         }
     }
-    const bool herobrineHit = hitHerobrine(nearest);
+    // A mob in front of them takes the bullet.
+    const std::optional<uint32_t> mob = mobs.raycast(*world, origin, direction, nearest);
+    if (mob) {
+        target = 0;
+        hitMob(*mob, 7.0f);
+    }
+    const bool herobrineHit = !mob && hitHerobrine(nearest);
 
     ShotPayload shot;
     shot.target = target;
-    if (target == 0 && !herobrineHit && block) {
+    if (target == 0 && !herobrineHit && !mob && block) {
         shot.blockHit = true;
         shot.x = block->position.x;
         shot.y = block->position.y;
@@ -1115,6 +1328,22 @@ void Game::sendHerobrine() {
 void Game::updateHerobrine() {
     const float dt = std::min(deltaTime, 0.25f);
     bulletHoles.update(dt, *world);
+    itemEntities.update(dt, *world, *player, camera->position);
+    updateMobs(dt);
+    furnaces.update(dt);
+    furnaceSaveTimer += dt;
+    if (furnaceSaveTimer > 10.0f && world->savingEnabled) {
+        furnaceSaveTimer = 0.0f;
+        furnaces.save(Paths::save("furnaces.bin"));
+    }
+    if (screen.isOpen()) {
+        double x = 0.0, y = 0.0;
+        int w = 1, h = 1;
+        glfwGetCursorPos(window, &x, &y);
+        glfwGetWindowSize(window, &w, &h);
+        screen.setMouse({x / std::max(w, 1), y / std::max(h, 1)});
+        if (player->dead) closeScreen();
+    }
     herobrine.animateMirror(dt);
 
     if (herobrine.owned() && herobrine.state().present) {
@@ -1180,6 +1409,180 @@ std::string Game::playerName(const uint32_t id) const {
     return it != remotePlayers.end() ? it->second.username : "???";
 }
 
+void Game::updateMobs(const float deltaTime) {
+    Connection* link = multiplayerLink();
+    Mobs::Context context;
+    context.localId = link != nullptr ? localPlayerId : 0;
+    if (link != nullptr && localPlayerId == 0) return; // not welcomed yet
+    context.night = scene->daylight.night;
+    context.players.push_back({context.localId, camera->position - glm::vec3(0.0f, RemotePlayer::HEIGHT, 0.0f),
+                               player->survival() && !player->dead});
+    for (const auto& [id, remote] : remotePlayers) {
+        context.players.push_back({id, remote.smoothPosition() - glm::vec3(0.0f, RemotePlayer::HEIGHT, 0.0f), !remote.dead});
+    }
+    // Debug: CRAFTMINE_TEST_MOBS=1 puts one of each in a row on the ground, standing still, and the
+    // player a few blocks away looking at them.
+    static int lineup = std::getenv("CRAFTMINE_TEST_MOBS") != nullptr ? 120 : -1; // frames to wait for the ground
+    if (lineup > 0 && spawnChunkReady && --lineup == 0) {
+        // CRAFTMINE_TEST_LIVE=1: they act (and the player is in survival), for watching fights.
+        const bool live = std::getenv("CRAFTMINE_TEST_LIVE") != nullptr;
+        mobs.frozen = !live;
+        if (live) player->setGameMode(GameMode::Survival);
+        // A grass stage in the air: 9 deep, 15 wide.
+        const glm::ivec3 base = glm::ivec3(glm::round(camera->position)) + glm::ivec3(0, 25, 0);
+        for (int x = -2; x <= 8; ++x) {
+            for (int z = -7; z <= 7; ++z) {
+                for (int y = 0; y <= 4; ++y) world->applyServerBlockChange(base + glm::ivec3(x, y, z), y == 0 ? 1 : 0);
+            }
+        }
+        const glm::vec3 center = glm::vec3(base) + glm::vec3(0.0f, 0.5f, 0.0f);
+        const glm::vec3 side(0.0f, 0.0f, 1.0f);
+        // A name shows that one up close (CRAFTMINE_TEST_MOBS=creeper), anything else all in a row.
+        const std::optional<MobType> only = MobRules::byName(std::getenv("CRAFTMINE_TEST_MOBS"));
+        for (int i = 0; i < static_cast<int>(MobType::Arrow); ++i) {
+            if (only && static_cast<MobType>(i) != *only) continue;
+            if (live && !only && i != static_cast<int>(MobType::Zombie) && i != static_cast<int>(MobType::Creeper) &&
+                i != static_cast<int>(MobType::Skeleton)) continue;
+            const glm::vec3 at = only ? center : center + side * ((static_cast<float>(i) - 3.0f) * 1.9f);
+            mobs.spawn(static_cast<MobType>(i), at, context.localId, only ? 30.0f : i % 2 == 0 ? 20.0f : -20.0f);
+        }
+        const glm::vec3 eye = center + glm::vec3(only ? 3.2f : 7.0f, RemotePlayer::HEIGHT + 0.4f, 0.0f);
+        teleport(eye);
+        camera->Yaw = 180.0f;
+        camera->Pitch = -18.0f;
+        camera->ProcessMouseMovement(0.0f, 0.0f); // recomputes the vectors
+        const float highest = center.y;
+        std::cout << "[Test] mobs around " << center.x << " " << highest << " " << center.z << std::endl;
+    }
+    Mobs::Events events;
+    mobs.update(deltaTime, *world, context, events);
+    mobs.updateMirrors(deltaTime);
+    handleMobEvents(events);
+    // Debug: CRAFTMINE_DEBUG_MOBS=1 logs how many mobs there are, every few seconds.
+    static const bool debugMobs = std::getenv("CRAFTMINE_DEBUG_MOBS") != nullptr;
+    static float debugTimer = 0.0f;
+    if (debugMobs && (debugTimer += deltaTime) > 3.0f) {
+        debugTimer = 0.0f;
+        std::cout << "[Mobs] " << mobs.count() << " (own " << mobs.states().size() << ")" << std::endl;
+    }
+
+    if (link == nullptr) {
+        mobs.takeRemoved();
+        return;
+    }
+    mobSendTimer += deltaTime;
+    if (mobSendTimer < MobRules::STATE_INTERVAL) return;
+    mobSendTimer = 0.0f;
+    const std::vector<Mobs::State> states = mobs.states();
+    for (size_t first = 0; first < states.size(); first += MobPackets::MAX_COUNT) {
+        const size_t count = std::min(states.size() - first, MobPackets::MAX_COUNT);
+        MobPackets::Writer out;
+        out.u16(static_cast<uint16_t>(count));
+        for (size_t i = first; i < first + count; ++i) {
+            const Mobs::State& s = states[i];
+            out.u32(s.id);
+            out.u8(static_cast<uint8_t>(s.type));
+            out.vec3(s.feet);
+            out.f32(s.yaw);
+            out.f32(s.pitch);
+            out.u8(s.health);
+            out.u8(s.flags);
+        }
+        link->sendPacket(PacketType::C2S_MOB_STATES, out.bytes);
+    }
+    const std::vector<uint32_t> removed = mobs.takeRemoved();
+    if (!removed.empty()) {
+        MobPackets::Writer out;
+        const size_t count = std::min(removed.size(), MobPackets::MAX_COUNT);
+        out.u16(static_cast<uint16_t>(count));
+        for (size_t i = 0; i < count; ++i) out.u32(removed[i]);
+        link->sendPacket(PacketType::C2S_MOB_REMOVE, out.bytes);
+    }
+}
+
+void Game::handleMobEvents(const Mobs::Events& events) {
+    Connection* link = multiplayerLink();
+    const uint32_t self = link != nullptr ? localPlayerId : 0;
+    for (const auto& drop : events.drops) itemEntities.spawn(drop.position, drop.id, drop.count);
+    for (const auto& damage : events.damage) {
+        if (link == nullptr) {
+            if (damage.target == 0) damageLocally({damage.amount, static_cast<DamageCause>(damage.cause)});
+            continue;
+        }
+        MobPackets::Writer out;
+        out.u32(damage.target);
+        out.f32(damage.amount);
+        out.u8(damage.cause);
+        // The host compares with the player's eye position.
+        out.vec3(damage.cause == static_cast<uint8_t>(DamageCause::Explosion) ? damage.from : damage.from + glm::vec3(0.0f, 1.2f, 0.0f));
+        link->sendPacket(PacketType::C2S_MOB_ATTACK, out.bytes);
+    }
+    for (const auto& death : events.deaths) {
+        if (link == nullptr || death.killer == self) continue;
+        MobPackets::Writer out;
+        out.u32(death.killer);
+        out.u8(static_cast<uint8_t>(death.type));
+        out.vec3(death.position);
+        link->sendPacket(PacketType::C2S_MOB_DIED, out.bytes);
+    }
+    for (const auto& explosion : events.explosions) explode(explosion.center, explosion.radius);
+}
+
+// Blocks within the radius turn to air (not bedrock or water), with a ragged edge; everyone sees it
+// through the usual block changes. What breaks drops now and then, as in the old games.
+void Game::explode(const glm::vec3& center, const float radius) {
+    const glm::ivec3 c = glm::round(center);
+    const int r = static_cast<int>(std::ceil(radius));
+    unsigned seed = static_cast<unsigned>(c.x * 73856093 ^ c.y * 19349663 ^ c.z * 83492791);
+    for (int x = -r; x <= r; ++x) {
+        for (int y = -r; y <= r; ++y) {
+            for (int z = -r; z <= r; ++z) {
+                seed = seed * 1664525u + 1013904223u;
+                const float edge = radius * (0.75f + 0.25f * static_cast<float>(seed >> 24) / 255.0f);
+                if (glm::length(glm::vec3(x, y, z)) > edge) continue;
+                const glm::ivec3 p = c + glm::ivec3(x, y, z);
+                if (p.y < 1 || p.y >= Chunk::HEIGHT || p.x < 0 || p.z < 0) continue;
+                Chunk* chunk = world->GetChunk(p.x / Chunk::SIZE, p.z / Chunk::SIZE);
+                if (chunk == nullptr || !chunk->generatedBlockData) continue;
+                const glm::ivec3 local(p.x % Chunk::SIZE, p.y, p.z % Chunk::SIZE);
+                const unsigned char id = chunk->GetBlockID(local);
+                if (id == 0 || id == 4 || id == 5 || id == 67) continue;
+                world->applyServerBlockChange(p, 0);
+                world->sendBlockChange(*chunk, local, 0);
+                if (player->survival() && (seed >> 8) % 4 == 0) {
+                    const unsigned char pick = Items::tool(Items::Material::Diamond, Items::ToolType::Pickaxe); // as if mined right
+                    for (const auto& [item, count] : Survival::drops(id, pick, static_cast<uint32_t>(random()))) itemEntities.spawn(glm::vec3(p), item, count);
+                }
+            }
+        }
+    }
+}
+
+bool Game::attackMob() {
+    constexpr float reach = 4.5f;
+    const std::optional<uint32_t> hit = mobs.raycast(*world, camera->position, camera->Front, reach);
+    if (!hit) return false;
+    if (attackCooldownTimer > 0.0f) return true;
+    attackCooldownTimer = 0.3f;
+    hitMob(*hit, static_cast<float>(heldDamage()));
+    if (player->survival()) wearWeapon();
+    return true;
+}
+
+void Game::hitMob(const uint32_t id, const float damage) {
+    Connection* link = multiplayerLink();
+    if (mobs.owns(id)) {
+        Mobs::Events events;
+        mobs.hit(id, damage, camera->position, link != nullptr ? localPlayerId : 0, events);
+        handleMobEvents(events);
+    } else if (link != nullptr) {
+        MobPackets::Writer out;
+        out.u32(id);
+        out.f32(damage);
+        link->sendPacket(PacketType::C2S_MOB_HIT, out.bytes);
+    }
+}
+
 bool Game::attackPlayer() {
     Connection* link = multiplayerLink();
     if (link == nullptr) return false;
@@ -1200,7 +1603,8 @@ bool Game::attackPlayer() {
             if (std::abs(offset.x) > 0.3f || std::abs(offset.z) > 0.3f || offset.y > 0.0f || offset.y < -1.75f) continue;
             if (attackCooldownTimer <= 0.0f) {
                 attackCooldownTimer = 0.5f;
-                link->sendPacket(PacketType::C2S_ATTACK, PacketSerializer::serializeAttack(entry.first));
+                link->sendPacket(PacketType::C2S_ATTACK, PacketSerializer::serializeAttack(entry.first, static_cast<uint8_t>(heldDamage())));
+                wearWeapon();
             }
             return true;
         }

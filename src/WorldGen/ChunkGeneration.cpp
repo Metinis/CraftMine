@@ -3,8 +3,14 @@
 //
 
 #include "ChunkGeneration.h"
+#include "BetaGeneration.h"
 
 void ChunkGeneration::GenBlocks(Chunk &chunk) {
+    if (chunk.world.settings.generator == World::Generator::Beta) {
+        BetaGeneration::generate(chunk, chunk.world.settings.seed);
+        return;
+    }
+    // Classic terrain, for worlds made before the beta style generator.
     float heightMap[Chunk::HEIGHT * Chunk::HEIGHT];
 
     GenChunk(heightMap, chunk);

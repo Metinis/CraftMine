@@ -27,7 +27,8 @@ public:
     bool beingRendered = false;
 
     // Issues the indexed draw in the render pass that is active.
-    void render(Part part, const glm::vec3& cameraPos);
+    // `allFaces`: also the faces that point away from the camera (shadow maps).
+    void render(Part part, const glm::vec3& cameraPos, bool allFaces = false);
     bool has(Part part) const;
 
     // Uploads the geometry; no CPU copy is kept. `transparent` selects the ray tracing instance mask.

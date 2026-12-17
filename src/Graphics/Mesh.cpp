@@ -24,7 +24,7 @@ bool Mesh::has(const Part part) const
     return loadedData && gpu && (part == Part::Opaque ? gpu->opaqueTriangles : gpu->alphaTriangles) > 0;
 }
 
-void Mesh::render(const Part part, const glm::vec3& cameraPos)
+void Mesh::render(const Part part, const glm::vec3& cameraPos, const bool allFaces)
 {
     std::lock_guard<std::mutex> lock(meshMutex);
     if (!loadedData || !gpu) {
@@ -36,6 +36,10 @@ void Mesh::render(const Part part, const glm::vec3& cameraPos)
 
     if (part == Part::AlphaTested) {
         draw(gpu->opaqueTriangles, gpu->alphaTriangles);
+        return;
+    }
+    if (allFaces) {
+        draw(0, gpu->opaqueTriangles);
         return;
     }
 

@@ -586,11 +586,35 @@ inline float3 posePart(float3 v, uint part, PlayerInstance player)
     switch (part) {
         case 0: return rotateY(rotateZ(v, player.pose.z), player.head.x);
         case 2: // the right arm; aims where the head looks while holding the pistol (recoil after a shot)
+            if (player.head.w > 1.5f) return rotateZ(v, M_PI_F * 0.5f + walk * 0.15f); // zombie: arms forward
             if (player.head.w > 0.5f) return rotateY(rotateZ(v, M_PI_F * 0.5f + player.pose.z + swing * 0.35f), player.head.x);
             return rotateY(rotateZ(v, -walk * 0.8f + swing * 1.3f + player.head.y * 0.4f), -swing * 0.4f);
-        case 3: return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
+        case 3:
+            if (player.head.w > 1.5f) return rotateZ(v, M_PI_F * 0.5f - walk * 0.15f);
+            return rotateZ(v, walk * 0.8f + player.head.y * 0.4f);
         case 4: return rotateZ(v, walk);
         case 5: return rotateZ(v, -walk);
+        default: return v;
+    }
+}
+
+// Mobs other than zombies: boxes from MobModels.h (made by scripts/make_mobs.py).
+constant float4 kMobBoxes[(MOB_MODEL_COUNT - 1) * MOB_MAX_BOXES * 4] = { MOB_BOX_TABLE };
+
+inline float3 poseMob(float3 v, int role, float param, float side, PlayerInstance player)
+{
+    const float walk = sin(player.pose.x) * player.pose.y;
+    switch (role) {
+        case MOB_ROLE_HEAD: return rotateY(rotateZ(v, player.pose.z), player.head.x);
+        case MOB_ROLE_LEG_A: return rotateZ(v, walk);
+        case MOB_ROLE_LEG_B: return rotateZ(v, -walk);
+        case MOB_ROLE_ARM_A: return rotateZ(v, M_PI_F * 0.5f + player.pose.z * 0.6f + walk * 0.1f);
+        case MOB_ROLE_ARM_B: return rotateZ(v, M_PI_F * 0.5f + player.pose.z * 0.6f - walk * 0.1f);
+        case MOB_ROLE_SPIDER_A:
+        case MOB_ROLE_SPIDER_B: {
+            const float step = (role == MOB_ROLE_SPIDER_A ? 1.0f : -1.0f) * walk * 0.4f;
+            return rotateY(rotateX(v, side * 0.55f), param + step);
+        }
         default: return v;
     }
 }
@@ -631,6 +655,41 @@ vertex PlayerVOut player_vs(uint vid [[vertex_id]],
 
     const PlayerInstance player = players[iid];
     PlayerVOut out;
+    const int model = int(player.model.x + 0.5f);
+    const float scale = player.model.y > 0.0f ? player.model.y : 1.0f;
+    out.tint = player.tint.rgb * (1.0f + player.model.z * 1.5f);
+    out.skin = player.head.z;
+    if (model > 0) {
+        const int base = ((model - 1) * MOB_MAX_BOXES + int(box)) * 4;
+        const float4 a = kMobBoxes[base], b = kMobBoxes[base + 1], c = kMobBoxes[base + 2], d = kMobBoxes[base + 3];
+        const float3 boxSize = b.xyz;
+        const float3 g = unit * boxSize;
+        const float bD = boxSize.x, bH = boxSize.y, bW = boxSize.z;
+        float2 t;
+        switch (face) {
+            case 0: t = float2(bD + bW - g.z, bD + bH - g.y); break;
+            case 1: t = float2(2.0f * bD + bW + g.z, bD + bH - g.y); break;
+            case 2: t = float2(bD + bW - g.z, g.x); break;
+            case 3: t = float2(bD + 2.0f * bW - g.z, g.x); break;
+            case 4: t = float2(g.x, bD + bH - g.y); break;
+            default: t = float2(2.0f * bD + bW - g.x, bD + bH - g.y); break;
+        }
+        out.uv = (d.xy + t) / 64.0f;
+        const float side = a.z + boxSize.z * 0.5f >= 0.0f ? 1.0f : -1.0f;
+        float3 q = a.xyz - b.w + unit * (boxSize + 2.0f * b.w);
+        q = poseMob(q - c.xyz, int(a.w + 0.5f), c.w, side, player) + c.xyz;
+        float3 n = poseMob(normal, int(a.w + 0.5f), c.w, side, player);
+        if (player.tint.w > 0.5f) { // dead: on its side
+            q = rotateX(q, M_PI_F * 0.5f) + float3(0.0f, 4.0f, 0.0f);
+            n = rotateX(n, M_PI_F * 0.5f);
+        }
+        q *= kPixel * scale;
+        out.worldPos = player.feet.xyz + rotateY(q, player.feet.w);
+        out.normal = rotateY(n, player.feet.w);
+        out.position = frame.viewProj * float4(out.worldPos, 1.0f);
+        if (box >= MOB_MAX_BOXES || all(boxSize == 0.0f)) out.position = float4(0.0f, 0.0f, 0.0f, 1.0f); // unused
+        return out;
+    }
     out.uv = ((outer ? kOuterUV[part] : kInnerUV[part]) + texel) / 64.0f;
     const float inflate = outer ? (part == 0 ? 0.5f : 0.25f) : 0.0f;
     const float3 pivot = kPartPivot[part];
@@ -649,12 +708,10 @@ vertex PlayerVOut player_vs(uint vid [[vertex_id]],
         p = rotateX(p, M_PI_F * 0.5f) + float3(0.0f, 4.0f, 0.0f);
         normal = rotateX(normal, M_PI_F * 0.5f);
     }
-    p *= kPixel;
+    p *= kPixel * scale;
     out.worldPos = player.feet.xyz + rotateY(p, player.feet.w);
     out.normal = rotateY(normal, player.feet.w);
     out.position = frame.viewProj * float4(out.worldPos, 1.0f);
-    out.tint = player.tint.rgb;
-    out.skin = player.head.z;
     return out;
 }
 

@@ -27,18 +27,27 @@ ray traced lighting.
 - F11 for fullscreen
 - Metal renderer with hardware ray tracing (one BLAS per chunk mesh, TLAS rebuilt when meshes change)
 - Vulkan renderer that traces rays through an octree of blocks in compute shaders, without ray tracing hardware
+- Shadow cascades mode (default, Metal and Vulkan): rasterised G-buffer + 4 cascaded sun shadow maps, light from glowstone, lava and other glowing blocks, no ray tracing
 - Hybrid mode: rasterised G-buffer + ray traced sun shadows, ambient occlusion and water reflections
 - Path tracing mode (Metal only): multi-bounce global illumination, emissive blocks, refractive water volumes, progressive accumulation
 - MetalFX temporal denoiser + upscaler for the path tracer while moving, with auto exposure
-- F6 switches between hybrid and path tracing
+- F6 shadow cascades, F7 hybrid ray tracing, F8 path tracing (Metal only); F9 summons Herobrine for testing
 - Day/night cycle with sun, moon and stars (20 minutes per day, see Commands)
+- Beta-style terrain for new worlds (main menu → New World): 3D noise hills, cliffs and overhangs, sea level 64 with sand and gravel beaches, deserts, plains, forests, rainforests, snowy taiga and tundra, winding caves with lava at the bottom, ores, oak/birch/pine trees, flowers and pumpkins. Seeded (`/seed`), so the same seed gives the same world. Older saves keep their classic terrain
+- Distant terrain (LOD, like Distant Horizons) in the shadow cascades and hybrid modes: coarse terrain in three levels of detail from the view distance out to 64 chunks (about 1.5 km), built in the background from the generator and from the real blocks of chunks you have seen (kept in `save/lod.bin`). `/fog near` brings back the old fog at the view distance without it, `/fog far` turns it on again
 - Tree generation
 - Swimming
 - In-water post-processing effect
 - Ray traced light from glowstone, lava and jack-o'-lanterns (both modes), dark caves
 - First person arm / held block with swing, switch and walking animations
 - Deferred Rendering
-- Creative Menu
+- Survival by default (`/gamemode creative` for creative), in the spirit of the old Alpha/Beta games:
+  - Tools of wood, stone, iron, gold and diamond (pickaxe, axe, shovel, sword) that mine faster, are needed to harvest stone and ores, and wear out
+  - Broken blocks drop as items that you pick up by walking over them
+  - Inventory (E) with 2x2 crafting, crafting table (3x3) and furnace (smelting with coal or wood); shift-click moves stacks
+  - Food heals (apples from leaves, pork, beef, cooked in the furnace); health doesn't come back by itself
+  - Mobs: pigs, cows and sheep on grass; zombies, skeletons (arrows), spiders and creepers (explosions) at night and in caves. Zombies and skeletons burn in daylight. All models and skins are original (`scripts/make_mobs.py`)
+- Creative Menu with every block and item (scroll with the mouse wheel)
 - Saving and loading
 - Custom Meshes (e.g) Flowers
 
@@ -123,7 +132,7 @@ Color and brightness of light emitting blocks are in `BlockLights::radiance` (`s
 
 Debug options (environment variables):
 - `CRAFTMINE_RENDERER=metal|vulkan` picks the renderer, `CRAFTMINE_GPU=<number>` the graphics card for Vulkan (they are listed at startup)
-- `CRAFTMINE_RENDER_MODE=pathtrace` starts in path tracing mode (Metal)
+- `CRAFTMINE_RENDER_MODE=hybrid` or `pathtrace` (Metal) starts in that mode instead of the shadow cascades
 - `CRAFTMINE_SCREENSHOT=out.png` (optionally `CRAFTMINE_SCREENSHOT_FRAME=600`) saves the rendered scene to a PNG
 - `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1` enables Metal API / shader validation, `CRAFTMINE_VALIDATE=1` Vulkan's (if its validation layers are installed)
 - `CRAFTMINE_STATS=1` (or F3 in game) prints FPS, draw calls, mesh uploads, ray tracing scene builds, CPU times and GPU time per pass every second
@@ -138,6 +147,7 @@ Press T or / to open the chat, also in singleplayer:
 - `/time` shows the time: 0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight
 - `/time set <day|noon|sunset|night|midnight|sunrise|0-24000>`, or just `/day` and `/night`
 - `/time add <n>`, `/time stop`, `/time start`
+- `/gamemode <survival|creative>`, `/give [player] <item> [count]`, `/summon <pig|cow|sheep|zombie|skeleton|spider|creeper> [count]`
 
 The time is saved with the world (`save/time.bin`). `--time=...` and `--freeze-time` do the same at launch.
 Guests share the time of their host, who alone can change it. On craftmine-server every player has their own time. The light for each time

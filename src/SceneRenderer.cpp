@@ -1,4 +1,9 @@
+#include <fstream>
 #include "SceneRenderer.h"
+#include "Entities/Mobs.h"
+#include "Items/Furnaces.h"
+#include "Items/Items.h"
+#include "Player/InventoryScreen.h"
 #include "Paths.h"
 
 #include <algorithm>
@@ -56,6 +61,16 @@ namespace {
     }
 }
 
+// A 1x1 white texture for flat colored rectangles with gfx::drawText.
+static const Texture& whiteTexture() {
+    static std::unique_ptr<Texture> white;
+    if (!white) {
+        const unsigned char pixel[4] = {255, 255, 255, 255};
+        white = std::make_unique<Texture>(pixel, 1, 1);
+    }
+    return *white;
+}
+
 SceneRenderer::SceneRenderer(Camera& _camera, Player& _player) : camera(_camera), player(_player) {
     initialiseTextures();
     ui = new Crosshair();
@@ -63,13 +78,20 @@ SceneRenderer::SceneRenderer(Camera& _camera, Player& _player) : camera(_camera)
     textRenderer = new TextRenderer();
     updateFog(World::viewDistance);
     statsEnabled = std::getenv("CRAFTMINE_STATS") != nullptr;
-    const char* startMode = std::getenv("CRAFTMINE_RENDER_MODE");
-    if (startMode != nullptr && std::string(startMode) == "pathtrace") {
-        if (gfx::backend().supports(RenderMode::PathTrace)) mode = RenderMode::PathTrace;
-        else std::cout << "[Renderer] Path tracing needs the Metal renderer" << std::endl;
+    if (std::ifstream options(Paths::save("options.txt")); options) {
+        for (std::string line; std::getline(options, line);) {
+            if (line == "fog=near") farFog = false;
+        }
     }
-    std::cout << "[Renderer] Render mode: " << (mode == RenderMode::Hybrid ? "Hybrid" : "Path tracing")
-              << " (F6 cycles hybrid ray tracing / path tracing)" << std::endl;
+    // Cascaded shadow maps by default; CRAFTMINE_RENDER_MODE=hybrid or pathtrace starts in another mode.
+    const char* startMode = std::getenv("CRAFTMINE_RENDER_MODE");
+    if (startMode != nullptr) {
+        const std::string name = startMode;
+        const RenderMode wanted = name == "pathtrace" ? RenderMode::PathTrace : name == "hybrid" ? RenderMode::Hybrid : RenderMode::Cascades;
+        if (gfx::backend().supports(wanted)) mode = wanted;
+        else std::cout << "[Renderer] " << modeName(wanted) << " needs the Metal renderer" << std::endl;
+    }
+    std::cout << "[Renderer] Render mode: " << modeName(mode) << " (F6 shadow cascades, F7 hybrid ray tracing, F8 path tracing)" << std::endl;
 }
 
 SceneRenderer::~SceneRenderer() = default;
@@ -86,7 +108,12 @@ void SceneRenderer::initialiseTextures() {
     // Upper half of a CC0 panorama (see readme), turned so its sun glow matches the sun at noon.
     skyTexture = new Texture(Paths::resource("texture/sky.jpg"));
     // A layer per skin, see PLAYER_SKIN_*.
-    playerSkinTexture = new Texture(std::vector<std::string>{Paths::resource("texture/steve.png"), Paths::resource("texture/herobrine.png")});
+    playerSkinTexture = new Texture(std::vector<std::string>{
+        Paths::resource("texture/steve.png"), Paths::resource("texture/herobrine.png"),
+        Paths::resource("texture/mob_zombie.png"), Paths::resource("texture/mob_skeleton.png"), Paths::resource("texture/mob_pig.png"),
+        Paths::resource("texture/mob_cow.png"), Paths::resource("texture/mob_sheep.png"), Paths::resource("texture/mob_creeper.png"),
+        Paths::resource("texture/mob_spider.png")});
+    static_assert(PLAYER_SKIN_COUNT == 9, "a file per skin layer");
 
     // White, transparent in the middle and more and more opaque towards the edges.
     constexpr int vignetteSize = 64;
@@ -113,6 +140,12 @@ void SceneRenderer::resetLightHistory() {
 void SceneRenderer::updateFog(const int viewDistance) {
     fogStart = static_cast<float>((viewDistance - (viewDistance / 3)) < viewDistance - 1 ? (viewDistance - (viewDistance / 3)) : 0) * Chunk::SIZE;
     fogEnd = static_cast<float>(viewDistance - 1) * Chunk::SIZE;
+    realFogEnd = fogEnd;
+    if (distantTerrain) {
+        fogStart = std::max(fogStart, LodTerrain::range() * 0.45f);
+        fogEnd = LodTerrain::range() * 0.97f;
+    }
+    cameraFarPlane = std::max(500.0f, fogEnd + 64.0f);
 }
 
 void SceneRenderer::updateViewDistance(const int viewDistance) {
@@ -149,18 +182,71 @@ void SceneRenderer::updateShaders(){
     }
 }
 
-void SceneRenderer::cycleRenderMode() {
-    if (mode == RenderMode::Hybrid && !gfx::backend().supports(RenderMode::PathTrace)) {
-        if (chat != nullptr) chat->addMessage("", "Path tracing needs the Metal renderer");
+// Remembered in options.txt next to the save.
+void SceneRenderer::setFarFog(const bool enabled) {
+    farFog = enabled;
+    std::ofstream(Paths::save("options.txt"), std::ios::trunc) << (enabled ? "fog=far\n" : "fog=near\n");
+}
+
+const char* SceneRenderer::modeName(const RenderMode renderMode) {
+    switch (renderMode) {
+        case RenderMode::Hybrid: return "Hybrid ray tracing";
+        case RenderMode::PathTrace: return "Path tracing";
+        default: return "Shadow cascades";
+    }
+}
+
+// F6, F7 and F8.
+void SceneRenderer::setRenderMode(const RenderMode wanted) {
+    if (wanted == mode) return;
+    if (!gfx::backend().supports(wanted)) {
+        if (chat != nullptr) chat->addMessage("", std::string(modeName(wanted)) + " needs the Metal renderer (macOS)");
         return;
     }
-    mode = mode == RenderMode::Hybrid ? RenderMode::PathTrace : RenderMode::Hybrid;
+    mode = wanted;
     accumulatedFrames = 0;
     hybridHistoryFrames = 0;
     pathTraceHistoryReset = true;
-    std::cout << "[Renderer] Render mode: "
-              << (mode == RenderMode::Hybrid ? "Hybrid (raster + RT shadows/AO/reflections)" : "Path tracing")
-              << std::endl;
+    std::cout << "[Renderer] Render mode: " << modeName(mode) << std::endl;
+    if (chat != nullptr) chat->addMessage("", std::string("Render mode: ") + modeName(mode));
+}
+
+// Cascaded shadow maps: the view is cut into SHADOW_CASCADES slices by distance, each covered by
+// a square shadow map facing the sun. Sized by the slice's bounding sphere and moved in whole
+// texels, so that the shadows don't shimmer while the camera moves or turns.
+CascadeUniforms SceneRenderer::computeCascades(const float aspect) const {
+    CascadeUniforms cascades{};
+    const float last = std::max(realFogEnd, 48.0f); // the distant terrain casts no shadows
+    const float splits[SHADOW_CASCADES] = {std::min(12.0f, last * 0.1f), std::min(32.0f, last * 0.25f), std::min(80.0f, last * 0.5f), last};
+    const glm::vec3 towardsLight = glm::normalize(daylight.lightDirection);
+    const glm::vec3 up = std::abs(towardsLight.y) > 0.99f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::mat4 lightView = glm::lookAt(glm::vec3(0.0f), -towardsLight, up);
+    constexpr float extraTowardsLight = 160.0f; // casters between the sun and the slice
+    for (int i = 0; i < SHADOW_CASCADES; ++i) {
+        const float sliceNear = i == 0 ? cameraNearPlane : splits[i - 1];
+        const glm::mat4 inverse = glm::inverse(glm::perspectiveRH_NO(glm::radians(cameraFovY), aspect, sliceNear, splits[i]) * view);
+        glm::vec3 corners[8];
+        glm::vec3 center(0.0f);
+        for (int c = 0; c < 8; ++c) {
+            const glm::vec4 p = inverse * glm::vec4(c & 1 ? 1.0f : -1.0f, c & 2 ? 1.0f : -1.0f, c & 4 ? 1.0f : -1.0f, 1.0f);
+            corners[c] = glm::vec3(p) / p.w;
+            center += corners[c] / 8.0f;
+        }
+        float radius = 0.0f;
+        for (const glm::vec3& corner : corners) radius = std::max(radius, glm::distance(corner, center));
+        radius = std::ceil(radius); // steps of whole blocks: the size changes rarely
+        const float texel = 2.0f * radius / SHADOW_TILE;
+        glm::vec3 middle = glm::vec3(lightView * glm::vec4(center, 1.0f));
+        middle.x = std::floor(middle.x / texel) * texel;
+        middle.y = std::floor(middle.y / texel) * texel;
+        // The light looks along -z: depths are distances in front of it.
+        const float nearDepth = -middle.z - radius - extraTowardsLight, farDepth = -middle.z + radius;
+        cascades.lightViewProj[i] = glm::orthoRH_ZO(middle.x - radius, middle.x + radius, middle.y - radius, middle.y + radius, nearDepth, farDepth) * lightView;
+        cascades.splits[i] = splits[i];
+        cascades.texelWorld[i] = texel;
+        cascades.depthScale[i] = 1.0f / (farDepth - nearDepth);
+    }
+    return cascades;
 }
 
 void SceneRenderer::changeSlotToolbar(const int slot) const {
@@ -232,6 +318,19 @@ void SceneRenderer::renderHud() const{
     else {
         player.inventory->renderInventory(*inventoryTexture);
         player.inventory->renderItems(*worldTexture);
+        // A scrollbar right of the grid: the mouse wheel scrolls through all blocks and items.
+        if (const int rows = player.inventory->maxScroll(); rows > 0) {
+            const float x0 = 0.292f * gfx::uiScaleX(), x1 = 0.322f * gfx::uiScaleX();
+            const float top = 0.62f, bottom = -0.545f, thumb = (top - bottom) * 9.0f / static_cast<float>(rows + 9);
+            const float y1 = top - (top - bottom - thumb) * static_cast<float>(player.inventory->currentScroll()) / static_cast<float>(rows);
+            auto quad = [&](const float a, const float b, const float c, const float d, const glm::vec4& color) {
+                gfx::drawText({{a, d, 0.5f, 0.5f}, {b, d, 0.5f, 0.5f}, {b, c, 0.5f, 0.5f},
+                               {b, c, 0.5f, 0.5f}, {a, c, 0.5f, 0.5f}, {a, d, 0.5f, 0.5f}}, color, whiteTexture());
+            };
+            quad(x0, x1, bottom, top, glm::vec4(0.0f, 0.0f, 0.0f, 0.55f));
+            quad(x0, x1, y1 - thumb, y1, glm::vec4(0.78f, 0.78f, 0.78f, 1.0f));
+            quad(x0 + 0.004f, x1, y1 - thumb, y1 - 0.008f, glm::vec4(0.55f, 0.55f, 0.55f, 1.0f));
+        }
         if(cursorBlock->currentBlock != 0){
             cursorBlock->renderBlockOnCursor(*worldTexture);
         }
@@ -256,6 +355,12 @@ void SceneRenderer::renderHud() const{
         textRenderer->renderTextShadowed(text, x, static_cast<float>(textHeight) * 0.5f, glm::vec3(1.0f, 0.2f, 0.2f), 1.0f, scale);
     }
     renderNameTags();
+    // The survival inventory, a crafting table or a furnace: in text layout units, which keep their shape.
+    if (screenOpen && screen != nullptr && furnaces != nullptr) {
+        gfx::setUIAspectCorrection(false);
+        screen->render(*textRenderer, *worldTexture, player, *furnaces);
+        gfx::setUIAspectCorrection(true);
+    }
     if (chat != nullptr) chat->render(*textRenderer, textWidth, textHeight, glfwGetTime());
     gfx::setUIAspectCorrection(false);
 }
@@ -314,23 +419,47 @@ void SceneRenderer::renderSurvivalHud() const {
     const float layoutWidth = static_cast<float>(textRenderer->layoutWidth()), layoutHeight = static_cast<float>(textRenderer->layoutHeight());
     const float slotWidth = (toolbarRight - toolbarLeft) / 9.0f;
     for (int i = 0; i < 9; ++i) {
-        const int count = player.survivalSlots[i].count;
+        const int count = player.items[i].count;
         if (count <= 1) continue;
         const std::string text = std::to_string(count);
         const float right = ((toolbarLeft + slotWidth * static_cast<float>(i + 1) - slotWidth * 0.12f) * gfx::uiScaleX() + 1.0f) * 0.5f * layoutWidth;
         const float baseline = (1.0f - (toolbarBottom + 0.025f)) * 0.5f * layoutHeight;
         textRenderer->renderTextShadowed(text, right - textRenderer->measureTextWidth(text), baseline, glm::vec3(1.0f), 1.0f);
     }
+
+    // Tool wear: a bar along the bottom of the slot, green to red.
+    auto bar = [&](const float x0, const float y0, const float x1, const float y1, const glm::vec4& c) {
+        const float a = x0 * gfx::uiScaleX(), b = x1 * gfx::uiScaleX(); // HUD design coordinates to the window's shape
+        gfx::drawText({{a, y1, 0.5f, 0.5f}, {b, y1, 0.5f, 0.5f}, {b, y0, 0.5f, 0.5f},
+                       {b, y0, 0.5f, 0.5f}, {a, y0, 0.5f, 0.5f}, {a, y1, 0.5f, 0.5f}}, c, whiteTexture());
+    };
+    for (int i = 0; i < 9; ++i) {
+        const ItemStack& stack = player.items[i];
+        if (stack.empty() || stack.damage <= 0) continue;
+        const int durability = Items::info(stack.id).durability;
+        if (durability <= 0) continue;
+        const float left = std::clamp(1.0f - static_cast<float>(stack.damage) / static_cast<float>(durability), 0.0f, 1.0f);
+        const float x0 = toolbarLeft + slotWidth * (static_cast<float>(i) + 0.18f), x1 = toolbarLeft + slotWidth * (static_cast<float>(i) + 0.82f);
+        const float y0 = toolbarBottom + 0.025f, y1 = y0 + 0.012f;
+        bar(x0, y0 - 0.006f, x1, y1, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        bar(x0, y0, x0 + (x1 - x0) * left, y1, glm::vec4(1.0f - left, left, 0.0f, 1.0f));
+    }
 }
 
 // The pistol in the right hand of other players who hold it, placed like the aiming arm of
 // player_vs (Raster.metal): the arm points where they look and kicks up after a shot.
 void SceneRenderer::renderWorldGuns() const {
-    if (remotePlayers == nullptr || !heldItem->pistol().loaded()) return;
     const float aspect = static_cast<float>(gfx::drawableWidth()) / static_cast<float>(gfx::drawableHeight());
     // GL style, with the world's near and far: the same depth as the world's.
     const glm::mat4 viewProjection = glm::perspectiveRH_NO(glm::radians(cameraFovY), aspect, cameraNearPlane, cameraFarPlane) * view;
     const glm::vec3 light = glm::clamp(daylight.ambientLight / 0.5f * 0.75f + 0.25f, glm::vec3(0.2f), glm::vec3(1.0f));
+    // Items lying around (a row of the view matrix is a camera axis in the world).
+    if (itemEntities != nullptr) {
+        itemEntities->render(viewProjection, glm::vec3(view[0][0], view[1][0], view[2][0]), glm::vec3(view[0][1], view[1][1], view[2][1]),
+                             *worldTexture, light);
+        if (mobs != nullptr) itemEntities->renderArrows(mobs->arrows(), viewProjection, light);
+    }
+    if (remotePlayers == nullptr || !heldItem->pistol().loaded()) return;
     constexpr float pixel = 1.75f / 32.0f; // of the player model
     for (const auto& entry : *remotePlayers) {
         const RemotePlayer& p = entry.second;
@@ -424,7 +553,7 @@ void SceneRenderer::reportStats() {
     const gfx::Backend::Stats gpu = gfx::backend().takeStats();
     if (statsEnabled && statsFrames > 0) {
         std::printf("[Stats] %s | %.1f fps | frame %.2f ms | GPU span %.2f ms | draws/frame %u | mesh uploads/s %u | ray tracing scene builds/s %u\n",
-                    mode == RenderMode::Hybrid ? "hybrid" : "pathtrace",
+                    mode == RenderMode::Hybrid ? "hybrid" : mode == RenderMode::PathTrace ? "pathtrace" : "cascades",
                     statsFrames / elapsed, 1000.0 * cpuFrameSum / statsFrames,
                     gpu.gpuFrames ? gpu.gpuMilliseconds / gpu.gpuFrames : 0.0,
                     gpu.drawCalls / statsFrames, gpu.meshUploads, gpu.sceneBuilds);
@@ -446,6 +575,10 @@ void SceneRenderer::renderFrame(const World& world) {
     const gfx::Backend::FrameStatus status = backend.beginFrame();
     const double encodeStart = glfwGetTime();
     const int width = gfx::drawableWidth(), height = gfx::drawableHeight();
+
+    // Distant terrain in the raster modes; the path tracer keeps its range.
+    distantTerrain = farFog && mode != RenderMode::PathTrace && world.lod->active();
+    if (distantTerrain) world.lod->update(camera.position, World::viewDistance);
 
     view = camera.GetViewMatrix();
     // Hit: the view rolls towards the hit side (or nods down) and comes back.
@@ -547,7 +680,7 @@ void SceneRenderer::renderFrame(const World& world) {
     input.time = now;
     input.wireframe = wireframe;
     input.measure = statsEnabled;
-    input.shadeWater = mode == RenderMode::Hybrid && world.isWaterVisible();
+    input.shadeWater = mode != RenderMode::PathTrace && world.isWaterVisible();
     input.hybridHistoryFrames = hybridHistoryFrames;
     input.framesSinceLightChange = framesSinceLightChange;
     input.framesSinceEdit = framesSinceEdit;
@@ -560,6 +693,7 @@ void SceneRenderer::renderFrame(const World& world) {
     if (herobrine != nullptr) {
         if (const std::optional<PlayerInstance> h = herobrine->instance()) input.players.push_back(*h);
     }
+    if (mobs != nullptr) mobs->instances(input.players);
     input.playerSkin = playerSkinTexture;
     input.hasOutline = hasOutline;
     input.outlineVertices = outlineVertices;
@@ -575,7 +709,16 @@ void SceneRenderer::renderFrame(const World& world) {
         input.hasCrack = true;
         input.crack.block = cm_float4(block.x, block.y, block.z, static_cast<float>(CRACK_FIRST_TILE + stage));
     }
-    input.drawChunks = [&world](const gfx::ChunkLayer layer) { world.renderMeshes(layer); };
+    input.drawChunks = [&world, lodOn = distantTerrain](const gfx::ChunkLayer layer) {
+        world.renderMeshes(layer);
+        if (lodOn && layer == gfx::ChunkLayer::Opaque) world.lod->render(world.frustum);
+    };
+    if (mode == RenderMode::Cascades) {
+        input.cascades = computeCascades(static_cast<float>(width) / static_cast<float>(height));
+        input.drawShadowCasters = [&world](const gfx::ChunkLayer layer, const glm::mat4& lightViewProj) {
+            world.renderShadowCasters(layer, lightViewProj);
+        };
+    }
     input.drawHeldItem = [&] { renderHeldItem(world, u.deltaTime); };
     input.drawBackgroundUI = [this] {
         // The toolbar is part of the darkened background while the inventory is open.

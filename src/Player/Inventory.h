@@ -7,6 +7,7 @@
 
 
 #include <cstdint>
+#include <algorithm>
 #include <vector>
 #include <glm/glm.hpp>
 #include "Render/Gfx.h"
@@ -55,7 +56,14 @@ private:
     Toolbar& toolbar;
 
     unsigned char inventorySlots[9][8] = {0};
+    // Everything the creative menu offers (blocks, then items), 8 a row; the grid shows 9 rows from scrollRow.
+    std::vector<unsigned char> entries;
+    int scrollRow = 0;
 public:
+    // Mouse wheel: up (positive) shows earlier rows.
+    void scroll(float amount);
+    int maxScroll() const { return std::max(0, (static_cast<int>(entries.size()) + 7) / 8 - 9); }
+    int currentScroll() const { return scrollRow; }
     explicit Inventory(Toolbar& _toolbar);
 
     unsigned char getItemAtSlot(int x, int y) const;

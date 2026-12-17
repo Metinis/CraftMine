@@ -55,7 +55,8 @@ namespace gfx {
         c.layer = [CAMetalLayer layer];
         c.layer.device = c.device;
         c.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        c.layer.framebufferOnly = YES;
+        // CRAFTMINE_SCREENSHOT_UI reads the finished frame back, which needs a readable drawable.
+        c.layer.framebufferOnly = std::getenv("CRAFTMINE_SCREENSHOT_UI") == nullptr;
         c.layer.maximumDrawableCount = 3;
         c.layer.displaySyncEnabled = YES;
         c.layer.contentsScale = nsWindow.backingScaleFactor;
@@ -191,7 +192,7 @@ namespace gfx {
 
             std::shared_ptr<MeshGPU> createMesh(const MeshData& data) override {
                 std::shared_ptr<MetalMesh> mesh = createMetalMesh(data);
-                RayTracingScene::get().add(mesh);
+                if (data.rayTraced) RayTracingScene::get().add(mesh);
                 return mesh;
             }
 

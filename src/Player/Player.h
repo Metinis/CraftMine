@@ -5,6 +5,7 @@
 #include "WorldGen/Chunk.h"
 #include "WorldGen/World.h"
 #include "Inventory.h"
+#include "Items/ItemStack.h"
 
 enum class GameMode { Survival, Creative };
 
@@ -66,22 +67,26 @@ public:
 
     void updateFlying(); // toggles; survival can only land
 
-    // Survival: no flying, and a hotbar of limited stacks. Switching to it while flying lands.
-    GameMode gameMode = GameMode::Creative;
+    // Survival (the default): no flying, an inventory of limited stacks. Switching to it while flying lands.
+    GameMode gameMode = GameMode::Survival;
     void setGameMode(GameMode mode);
     bool survival() const { return gameMode == GameMode::Survival; }
 
-    // Survival hotbar: the toolbar shows these ids while in survival.
-    struct ItemStack {
-        unsigned char id = 0;
-        int count = 0;
-    };
+    // Survival inventory: slots 0-8 are the hotbar (the toolbar shows their ids), 9-35 the rest.
+    using ItemStack = ::ItemStack;
     static constexpr int MAX_STACK = 64;
-    ItemStack survivalSlots[9];
+    static constexpr int HOTBAR = 9;
+    static constexpr int SLOTS = 36;
+    ItemStack items[SLOTS];
     unsigned char creativeHotbar[9] = {0}; // kept while the toolbar shows the survival one
     bool addItem(unsigned char id);        // false: no room
+    // Puts items into the inventory (hotbar first); returns how many didn't fit.
+    int addItems(unsigned char id, int count, int damage = 0);
     bool useSelectedItem();                // takes one from the selected slot; false if it is empty
     int selectedCount() const;
+    ItemStack& selectedStack() { return items[toolbar->slot]; }
+    // Wears the held tool; it breaks when used up. True if it broke.
+    bool wearSelectedTool(int uses);
     void refreshHotbar();                  // after the survival slots changed
     // Game mode and survival hotbar, in their own file.
     void saveSurvival() const;

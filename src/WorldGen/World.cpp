@@ -1,3 +1,9 @@
+#include <cstdlib>
+#include <iterator>
+#include <random>
+#include <fstream>
+#include <ctime>
+#include "WorldGen/BetaGeneration.h"
 #include "Items/Items.h"
 #include "Paths.h"
 #include <filesystem>
@@ -86,20 +92,76 @@ void World::UpdateViewDistance(const glm::ivec2& cameraChunkPos)
 
     if (savingEnabled) saveBlocksToBeAddedToFile();
 }
+namespace {
+    std::string worldFile() { return Paths::save("world.txt"); }
+
+    // A seed whose spawn point is on land.
+    uint64_t newSeed() {
+        std::random_device device;
+        uint64_t seed = 0;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            seed = (static_cast<uint64_t>(device()) << 32) ^ device();
+            if (BetaGeneration::surfaceHeight(seed, static_cast<int>(World::SPAWN.x), static_cast<int>(World::SPAWN.z)) > BetaGeneration::SEA_LEVEL + 1) break;
+        }
+        return seed;
+    }
+}
+
 void World::openLocal() {
     close();
     std::error_code error;
+    // A save without world.txt: an old world if it has chunks, otherwise a new beta style one.
+    const bool hasChunks = std::filesystem::exists(Paths::save("chunkData"), error) && !std::filesystem::is_empty(Paths::save("chunkData"), error);
     std::filesystem::create_directories(Paths::save("chunkData"), error);
+    settings = Settings();
+    std::ifstream in(worldFile());
+    if (in) {
+        for (std::string line; std::getline(in, line);) {
+            if (line == "generator=beta") settings.generator = Generator::Beta;
+            if (line.rfind("seed=", 0) == 0) settings.seed = std::strtoull(line.c_str() + 5, nullptr, 10);
+        }
+    } else if (!hasChunks) {
+        settings.generator = Generator::Beta;
+        settings.seed = newSeed();
+        std::ofstream out(worldFile(), std::ios::trunc);
+        out << "generator=beta\nseed=" << settings.seed << "\n";
+    }
+    std::cout << "[World] " << (settings.generator == Generator::Beta ? "Beta style terrain, seed " + std::to_string(settings.seed) : std::string("Classic terrain"))
+              << std::endl;
     loadDataFromFile();
     savingEnabled = true;
+    lod->open(lodSource(), settings.seed, Paths::save("lod.bin"));
+}
+
+std::string World::backUpSave() {
+    namespace fs = std::filesystem;
+    const fs::path folder = Paths::saveFolder();
+    std::error_code error;
+    const std::time_t now = std::time(nullptr);
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+    const fs::path backup = folder.string() + "-backup-" + stamp;
+    // The menu's settings (name, last server) stay.
+    const fs::path settingsFile = folder / "multiplayer.txt";
+    std::string settingsText;
+    if (std::ifstream in(settingsFile); in) settingsText.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    fs::rename(folder, backup, error);
+    if (error) return "Error: could not move the old world aside: " + error.message();
+    fs::create_directories(folder, error);
+    if (!settingsText.empty()) std::ofstream(settingsFile) << settingsText;
+    return backup.filename().string();
 }
 void World::joinServer(Connection* server) {
     close();
     remoteWorld = true;
     connection = server;
+    settings = Settings();
+    // The host tells its generator (S2C_WORLD_INFO); until then only chunks seen are far away.
+    lod->open(LodTerrain::Source::None, 0, "");
 }
 void World::close() {
     WorldThreading::finishWork();
+    lod->close();
     if (savingEnabled) saveBlocksToBeAddedToFile();
     savingEnabled = false;
     remoteWorld = false;
@@ -486,6 +548,31 @@ void World::renderMeshes(const gfx::ChunkLayer layer) const{
         }
     }
 }
+void World::renderShadowCasters(const gfx::ChunkLayer layer, const glm::mat4& lightViewProj) const {
+    for (const glm::ivec2 chunkPos : activeChunks) {
+        const Chunk* chunk = GetChunk(chunkPos);
+        if (chunk == nullptr || !chunk->chunkHasMeshes || chunk->toBeDeleted) continue;
+        // Outside of the cascade's box sideways (towards and away from the light it may still cast).
+        const glm::vec3 low(chunkPos.x * Chunk::SIZE - 0.5f, -0.5f, chunkPos.y * Chunk::SIZE - 0.5f);
+        const glm::vec3 high = low + glm::vec3(Chunk::SIZE, Chunk::HEIGHT, Chunk::SIZE);
+        glm::vec2 minimum(1e9f), maximum(-1e9f);
+        for (int corner = 0; corner < 8; ++corner) {
+            const glm::vec4 p = lightViewProj * glm::vec4(corner & 1 ? high.x : low.x, corner & 2 ? high.y : low.y, corner & 4 ? high.z : low.z, 1.0f);
+            minimum = glm::min(minimum, glm::vec2(p));
+            maximum = glm::max(maximum, glm::vec2(p));
+        }
+        if (maximum.x < -1.0f || minimum.x > 1.0f || maximum.y < -1.0f || minimum.y > 1.0f) continue;
+        auto render = [&](Mesh* mesh, const Mesh::Part part) {
+            if (mesh != nullptr && mesh->loadedData) mesh->render(part, camera.position, true);
+        };
+        if (layer == gfx::ChunkLayer::Opaque) {
+            render(chunk->mesh, Mesh::Part::Opaque);
+        } else if (layer == gfx::ChunkLayer::Cutout) {
+            render(chunk->mesh, Mesh::Part::AlphaTested);
+        }
+    }
+}
+
 bool World::isWaterVisible() const {
     for (const glm::ivec2 chunkPos : activeChunks) {
         const Chunk* chunk = GetChunk(chunkPos);

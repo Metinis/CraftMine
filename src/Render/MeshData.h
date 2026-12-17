@@ -28,6 +28,7 @@ namespace gfx {
         uint32_t alphaTriangles = 0;
         FaceGroup faceGroups[kFaceGroups];
         uint32_t mask = RT_MASK_SOLID; // ray tracing instance mask
+        bool rayTraced = true;         // false: only drawn (distant terrain), not in the ray tracing scene
 
         // Splits triangles into opaque (grouped by face direction) and alpha tested ones (cutout
         // textures, water).

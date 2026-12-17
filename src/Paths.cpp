@@ -81,6 +81,10 @@ std::string Paths::resource(const std::string& relative) {
     return (resourcesDirectory / relative).string();
 }
 
+std::string Paths::saveFolder() {
+    return saveDirectory.string();
+}
+
 std::string Paths::save(const std::string& relative) {
     const fs::path path = saveDirectory / relative;
     std::error_code error;

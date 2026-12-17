@@ -29,7 +29,10 @@ find_package(Threads REQUIRED)
 set(CRAFTMINE_METAL ${APPLE})
 set(VULKAN_DEFAULT ON)
 if(APPLE)
+    # The dylib, not MoltenVK.xcframework next to it (frameworks are searched first on Apple).
+    set(CMAKE_FIND_FRAMEWORK LAST)
     find_library(MOLTENVK_LIBRARY NAMES MoltenVK HINTS $ENV{VULKAN_SDK}/lib)
+    set(CMAKE_FIND_FRAMEWORK FIRST)
     if(NOT MOLTENVK_LIBRARY)
         set(VULKAN_DEFAULT OFF)
     endif()
@@ -102,7 +105,8 @@ if(CRAFTMINE_METAL)
     file(GLOB METAL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/resources/metal/*.metal)
     file(GLOB METAL_HEADERS CONFIGURE_DEPENDS
             ${CMAKE_CURRENT_SOURCE_DIR}/resources/metal/*.h
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/ShaderTypes.h)
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/ShaderTypes.h
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/MobModels.h)
 
     set(METAL_AIR_FILES "")
     foreach(METAL_SRC ${METAL_SOURCES})
@@ -175,7 +179,8 @@ if(CRAFTMINE_VULKAN)
     file(MAKE_DIRECTORY ${VULKAN_SHADER_DIR})
     set(GLSL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/vulkan)
     file(GLOB GLSL_HEADERS CONFIGURE_DEPENDS ${GLSL_DIR}/*.glsl)
-    list(APPEND GLSL_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/ShaderTypes.h ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/OctreeTypes.h)
+    list(APPEND GLSL_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/ShaderTypes.h ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/OctreeTypes.h
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/Render/MobModels.h)
     set(SPIRV_FILES "")
     function(compile_glsl OUTPUT SOURCE)
         set(SPIRV ${VULKAN_SHADER_DIR}/${OUTPUT}.spv)
@@ -197,6 +202,7 @@ if(CRAFTMINE_VULKAN)
     # Variants
     compile_glsl(water.vert chunk.vert -DWATER)
     compile_glsl(gbuffer_cutout.frag gbuffer.frag -DCUTOUT)
+    compile_glsl(shadow_cutout.frag shadow.frag -DCUTOUT)
     compile_glsl(water_hidden.frag water.frag -DHIDDEN)
     compile_glsl(waves_fft_columns.comp waves_fft.comp -DCOLUMNS)
     compile_glsl(text.frag ui.frag -DTEXT)
