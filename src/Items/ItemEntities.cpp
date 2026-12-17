@@ -15,7 +15,7 @@
 using namespace CraftMine;
 
 namespace {
-    constexpr float SIZE = 0.25f;   // edge of a dropped block
+    constexpr float ITEM_SIZE = 0.25f;   // edge of a dropped block
     constexpr float GRAVITY = 18.0f;
 
     bool solidAt(const World& world, const glm::vec3& p) {
@@ -83,9 +83,9 @@ void ItemEntities::update(const float deltaTime, const World& world, Player& pla
                 item.velocity[axis] = 0.0f;
             }
         }
-        const glm::vec3 below = next - glm::vec3(0.0f, SIZE * 0.5f, 0.0f);
+        const glm::vec3 below = next - glm::vec3(0.0f, ITEM_SIZE * 0.5f, 0.0f);
         if (item.velocity.y <= 0.0f && solidAt(world, below)) {
-            next.y = std::round(below.y) + 0.5f + SIZE * 0.5f;
+            next.y = std::round(below.y) + 0.5f + ITEM_SIZE * 0.5f;
             item.velocity = glm::vec3(item.velocity.x * 0.5f, 0.0f, item.velocity.z * 0.5f);
         }
         item.position = next;
@@ -120,7 +120,7 @@ void ItemEntities::render(const glm::mat4& viewProjection, const glm::vec3& came
         const float angle = item.age * 1.5f + item.spin;
         const float c = std::cos(angle), s = std::sin(angle);
         auto place = [&](const glm::vec3& p) { // turned about y, scaled to the item's size
-            return center + glm::vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) * SIZE;
+            return center + glm::vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) * ITEM_SIZE;
         };
         const bool sprite = Block::hasCustomMesh(item.id);
         for (const Faces face : {Faces::FRONT, Faces::RIGHT, Faces::BACK, Faces::LEFT, Faces::TOP, Faces::BOTTOM}) {

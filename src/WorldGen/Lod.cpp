@@ -19,7 +19,7 @@
 
 namespace {
     constexpr int N = 24;      // samples per tile side (= Chunk::SIZE)
-    constexpr int NO_DATA = -1;
+    constexpr int MISSING_SAMPLE = -1;
 
     uint64_t chunkKey(const int x, const int z) {
         return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(z);
@@ -423,10 +423,10 @@ void LodTerrain::build(const uint64_t key, const uint64_t jobEpoch, const Source
                     const int c = (x % Chunk::SIZE) + N * (z % Chunk::SIZE);
                     height[i][j] = it->second.height[c];
                     block[i][j] = it->second.block[c];
-                    if (block[i][j] == 0) height[i][j] = NO_DATA;
+                    if (block[i][j] == 0) height[i][j] = MISSING_SAMPLE;
                     continue;
                 }
-                BetaGeneration::ColumnSample s{NO_DATA, 0};
+                BetaGeneration::ColumnSample s{MISSING_SAMPLE, 0};
                 if (jobSource == Source::Beta) s = beta->column(x, z);
                 else if (jobSource == Source::Classic) s = classic.column(x, z);
                 height[i][j] = s.height;
@@ -447,7 +447,7 @@ void LodTerrain::build(const uint64_t key, const uint64_t jobEpoch, const Source
     };
     for (int j = 0; j < N; ++j) {
         for (int i = 0; i < N;) {
-            if (height[i][j] == NO_DATA) {
+            if (height[i][j] == MISSING_SAMPLE) {
                 ++i;
                 continue;
             }
@@ -467,7 +467,7 @@ void LodTerrain::build(const uint64_t key, const uint64_t jobEpoch, const Source
     // Walls down to lower neighbours, and skirts at the tile's edge and next to missing data.
     for (int j = 0; j < N; ++j) {
         for (int i = 0; i < N; ++i) {
-            if (height[i][j] == NO_DATA) continue;
+            if (height[i][j] == MISSING_SAMPLE) continue;
             const float top = static_cast<float>(height[i][j]) + 0.5f - drop;
             const FaceLook& side = lookOf(block[i][j], 1);
             const float ax = static_cast<float>(x0 + i * stride) - 0.5f, bx = ax + static_cast<float>(stride);
@@ -477,7 +477,7 @@ void LodTerrain::build(const uint64_t key, const uint64_t jobEpoch, const Source
             for (const auto& d : directions) {
                 const int ni = i + d.di, nj = j + d.dj;
                 float bottom;
-                if (ni < 0 || nj < 0 || ni >= N || nj >= N || height[ni][nj] == NO_DATA) bottom = top - skirt;
+                if (ni < 0 || nj < 0 || ni >= N || nj >= N || height[ni][nj] == MISSING_SAMPLE) bottom = top - skirt;
                 else if (height[ni][nj] < height[i][j]) bottom = static_cast<float>(height[ni][nj]) + 0.5f - drop;
                 else continue;
                 glm::vec3 c[4];

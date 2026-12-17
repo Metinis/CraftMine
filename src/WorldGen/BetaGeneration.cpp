@@ -10,7 +10,7 @@
 #include "WorldGen/Chunk.h"
 
 namespace {
-    constexpr int SIZE = Chunk::SIZE;
+    constexpr int CHUNK = Chunk::SIZE;
     constexpr int HEIGHT = Chunk::HEIGHT;
     constexpr int SEA = BetaGeneration::SEA_LEVEL;
 
@@ -117,16 +117,16 @@ namespace {
         return density;
     }
 
-    int index(const int x, const int y, const int z) { return x + SIZE * (y + HEIGHT * z); }
+    int index(const int x, const int y, const int z) { return x + CHUNK * (y + HEIGHT * z); }
 
     struct Blocks {
-        std::vector<unsigned char> id = std::vector<unsigned char>(static_cast<size_t>(SIZE) * HEIGHT * SIZE, AIR);
+        std::vector<unsigned char> id = std::vector<unsigned char>(static_cast<size_t>(CHUNK) * HEIGHT * CHUNK, AIR);
         unsigned char get(const int x, const int y, const int z) const {
-            if (x < 0 || x >= SIZE || z < 0 || z >= SIZE || y < 0 || y >= HEIGHT) return AIR;
+            if (x < 0 || x >= CHUNK || z < 0 || z >= CHUNK || y < 0 || y >= HEIGHT) return AIR;
             return id[static_cast<size_t>(index(x, y, z))];
         }
         void set(const int x, const int y, const int z, const unsigned char value) {
-            if (x < 0 || x >= SIZE || z < 0 || z >= SIZE || y < 0 || y >= HEIGHT) return;
+            if (x < 0 || x >= CHUNK || z < 0 || z >= CHUNK || y < 0 || y >= HEIGHT) return;
             id[static_cast<size_t>(index(x, y, z))] = value;
         }
         int top(const int x, const int z) const { // highest block that isn't air, -1 if none
@@ -139,23 +139,23 @@ namespace {
 
     // --- Shape: density on a coarse grid, trilinearly interpolated --------------------------
     constexpr int CELL_XZ = 4, CELL_Y = 8;
-    constexpr int NX = SIZE / CELL_XZ + 1, NY = HEIGHT / CELL_Y + 1;
+    constexpr int NX = CHUNK / CELL_XZ + 1, NY = HEIGHT / CELL_Y + 1;
 
     void shapeTerrain(Blocks& blocks, const Noises& n, const int chunkX, const int chunkZ) {
-        static_assert(SIZE % CELL_XZ == 0 && HEIGHT % CELL_Y == 0, "cells must tile the chunk");
+        static_assert(CHUNK % CELL_XZ == 0 && HEIGHT % CELL_Y == 0, "cells must tile the chunk");
         std::vector<float> samples(static_cast<size_t>(NX) * NY * NX);
         auto sample = [&](const int i, const int j, const int k) -> float& { return samples[static_cast<size_t>(i + NX * (j + NY * k))]; };
         for (int k = 0; k < NX; ++k) {
             for (int i = 0; i < NX; ++i) {
-                const float x = static_cast<float>(chunkX * SIZE + i * CELL_XZ), z = static_cast<float>(chunkZ * SIZE + k * CELL_XZ);
+                const float x = static_cast<float>(chunkX * CHUNK + i * CELL_XZ), z = static_cast<float>(chunkZ * CHUNK + k * CELL_XZ);
                 const Shape s = shapeAt(n, x, z);
                 for (int j = 0; j < NY; ++j) sample(i, j, k) = densityAt(n, s, x, static_cast<float>(j * CELL_Y), z);
             }
         }
-        for (int z = 0; z < SIZE; ++z) {
+        for (int z = 0; z < CHUNK; ++z) {
             const int k = z / CELL_XZ;
             const float fz = static_cast<float>(z % CELL_XZ) / CELL_XZ;
-            for (int x = 0; x < SIZE; ++x) {
+            for (int x = 0; x < CHUNK; ++x) {
                 const int i = x / CELL_XZ;
                 const float fx = static_cast<float>(x % CELL_XZ) / CELL_XZ;
                 for (int y = 0; y < HEIGHT; ++y) {
@@ -174,10 +174,10 @@ namespace {
     }
 
     // --- Surface: grass, sand, beaches, sea floor, ice, bedrock ---------------------------------
-    void coverSurface(Blocks& blocks, const Noises& n, const uint64_t seed, const int chunkX, const int chunkZ, Zone biomes[SIZE][SIZE]) {
-        for (int z = 0; z < SIZE; ++z) {
-            for (int x = 0; x < SIZE; ++x) {
-                const float wx = static_cast<float>(chunkX * SIZE + x), wz = static_cast<float>(chunkZ * SIZE + z);
+    void coverSurface(Blocks& blocks, const Noises& n, const uint64_t seed, const int chunkX, const int chunkZ, Zone biomes[CHUNK][CHUNK]) {
+        for (int z = 0; z < CHUNK; ++z) {
+            for (int x = 0; x < CHUNK; ++x) {
+                const float wx = static_cast<float>(chunkX * CHUNK + x), wz = static_cast<float>(chunkZ * CHUNK + z);
                 const Zone biome = biomes[x][z] = biomeOf(climateAt(n, wx, wz));
                 const float d = n.detail.GetNoise(wx, wz);         // about -0.5..0.5
                 const float d2 = n.detail.GetNoise(wx + 3000.0f, wz - 3000.0f);
@@ -223,7 +223,7 @@ namespace {
                 // Frozen sea in the cold.
                 if (cold(biome) && blocks.get(x, SEA, z) == WATER && blocks.get(x, SEA + 1, z) == AIR) blocks.set(x, SEA, z, ICE);
                 // Bedrock with a ragged top.
-                Random r(hashSeed(seed, chunkX * SIZE + x, chunkZ * SIZE + z, 101));
+                Random r(hashSeed(seed, chunkX * CHUNK + x, chunkZ * CHUNK + z, 101));
                 blocks.set(x, 0, z, BEDROCK);
                 for (int y = 1; y <= 4; ++y) {
                     if (r.nextInt(6) < 5 - y) blocks.set(x, y, z, BEDROCK);
@@ -234,7 +234,7 @@ namespace {
 
     // --- Caves: winding tunnels from worms that start in this or nearby chunks -------------------
     constexpr int CAVE_RANGE = 4;       // chunks; a worm never reaches farther than this
-    constexpr int CAVE_MAX_STEPS = 80;  // < CAVE_RANGE * SIZE, so every chunk a worm crosses sees it
+    constexpr int CAVE_MAX_STEPS = 80;  // < CAVE_RANGE * CHUNK, so every chunk a worm crosses sees it
     constexpr int LAVA_LEVEL = 10;
 
     bool carvable(const unsigned char id) {
@@ -245,11 +245,11 @@ namespace {
     // don't drain the sea.
     void carve(Blocks& blocks, const int chunkX, const int chunkZ, const float cx, const float cy, const float cz, const float radius) {
         const float vertical = radius * 0.75f;
-        const int x0 = static_cast<int>(std::floor(cx - radius)) - chunkX * SIZE, x1 = static_cast<int>(std::ceil(cx + radius)) - chunkX * SIZE;
-        const int z0 = static_cast<int>(std::floor(cz - radius)) - chunkZ * SIZE, z1 = static_cast<int>(std::ceil(cz + radius)) - chunkZ * SIZE;
+        const int x0 = static_cast<int>(std::floor(cx - radius)) - chunkX * CHUNK, x1 = static_cast<int>(std::ceil(cx + radius)) - chunkX * CHUNK;
+        const int z0 = static_cast<int>(std::floor(cz - radius)) - chunkZ * CHUNK, z1 = static_cast<int>(std::ceil(cz + radius)) - chunkZ * CHUNK;
         const int y0 = std::max(1, static_cast<int>(std::floor(cy - vertical))), y1 = std::min(HEIGHT - 2, static_cast<int>(std::ceil(cy + vertical)) + 1);
-        if (x1 < 0 || z1 < 0 || x0 >= SIZE || z0 >= SIZE || y1 < y0) return;
-        const int bx0 = std::max(x0, 0), bx1 = std::min(x1, SIZE - 1), bz0 = std::max(z0, 0), bz1 = std::min(z1, SIZE - 1);
+        if (x1 < 0 || z1 < 0 || x0 >= CHUNK || z0 >= CHUNK || y1 < y0) return;
+        const int bx0 = std::max(x0, 0), bx1 = std::min(x1, CHUNK - 1), bz0 = std::max(z0, 0), bz1 = std::min(z1, CHUNK - 1);
         for (int z = bz0; z <= bz1; ++z) {
             for (int x = bx0; x <= bx1; ++x) {
                 for (int y = y0; y <= y1; ++y) {
@@ -261,9 +261,9 @@ namespace {
         for (int z = bz0; z <= bz1; ++z) {
             for (int x = bx0; x <= bx1; ++x) {
                 for (int y = y0; y < y1; ++y) {
-                    const float dx = (static_cast<float>(chunkX * SIZE + x) + 0.5f - cx) / radius;
+                    const float dx = (static_cast<float>(chunkX * CHUNK + x) + 0.5f - cx) / radius;
                     const float dy = (static_cast<float>(y) + 0.5f - cy) / vertical;
-                    const float dz = (static_cast<float>(chunkZ * SIZE + z) + 0.5f - cz) / radius;
+                    const float dz = (static_cast<float>(chunkZ * CHUNK + z) + 0.5f - cz) / radius;
                     if (dx * dx + dy * dy + dz * dz >= 1.0f || !carvable(blocks.get(x, y, z))) continue;
                     blocks.set(x, y, z, y <= LAVA_LEVEL ? LAVA : AIR);
                 }
@@ -306,8 +306,8 @@ namespace {
                 if (r.nextInt(5) != 0) continue; // a cave system starts in one chunk of five
                 const int count = 1 + r.nextInt(4);
                 for (int i = 0; i < count; ++i) {
-                    const float x = static_cast<float>(sx * SIZE) + r.nextFloat() * SIZE;
-                    const float z = static_cast<float>(sz * SIZE) + r.nextFloat() * SIZE;
+                    const float x = static_cast<float>(sx * CHUNK) + r.nextFloat() * CHUNK;
+                    const float z = static_cast<float>(sz * CHUNK) + r.nextFloat() * CHUNK;
                     const float y = static_cast<float>(8 + r.nextInt(r.nextInt(SEA + 40) + 1)); // mostly deep
                     const float yaw = r.nextFloat() * 6.2832f;
                     const float pitch = (r.nextFloat() - 0.5f) * 0.5f;
@@ -329,7 +329,7 @@ namespace {
         Random r(hashSeed(seed, chunkX, chunkZ, 21));
         for (const Ore& ore : ores) {
             for (int v = 0; v < ore.veins; ++v) {
-                int x = r.nextInt(SIZE), z = r.nextInt(SIZE);
+                int x = r.nextInt(CHUNK), z = r.nextInt(CHUNK);
                 int y = ore.centred ? r.nextInt(ore.maxY / 2) + r.nextInt(ore.maxY / 2) : r.nextInt(ore.maxY);
                 for (int s = 0; s < ore.size; ++s) {
                     if (blocks.get(x, y, z) == STONE) blocks.set(x, y, z, ore.id);
@@ -375,10 +375,10 @@ namespace {
         for (int ly = 0; ly < height; ++ly) blocks.set(x, ground + 1 + ly, z, DARK_WOOD);
     }
 
-    void plantTrees(Blocks& blocks, const uint64_t seed, const int chunkX, const int chunkZ, Zone biomes[SIZE][SIZE]) {
+    void plantTrees(Blocks& blocks, const uint64_t seed, const int chunkX, const int chunkZ, Zone biomes[CHUNK][CHUNK]) {
         Random r(hashSeed(seed, chunkX, chunkZ, 31));
         for (int attempt = 0; attempt < 40; ++attempt) {
-            const int x = 2 + r.nextInt(SIZE - 4), z = 2 + r.nextInt(SIZE - 4);
+            const int x = 2 + r.nextInt(CHUNK - 4), z = 2 + r.nextInt(CHUNK - 4);
             const Zone biome = biomes[x][z];
             const float chance = biome == Zone::Rainforest ? 0.55f : biome == Zone::Forest || biome == Zone::Taiga ? 0.3f
                                : biome == Zone::Plains || biome == Zone::Tundra ? 0.02f : 0.0f;
@@ -404,10 +404,10 @@ namespace {
         }
     }
 
-    void plantFlowers(Blocks& blocks, const uint64_t seed, const int chunkX, const int chunkZ, Zone biomes[SIZE][SIZE]) {
+    void plantFlowers(Blocks& blocks, const uint64_t seed, const int chunkX, const int chunkZ, Zone biomes[CHUNK][CHUNK]) {
         Random r(hashSeed(seed, chunkX, chunkZ, 41));
         auto scatter = [&](const unsigned char id, const int tries) {
-            const int cx = 3 + r.nextInt(SIZE - 6), cz = 3 + r.nextInt(SIZE - 6);
+            const int cx = 3 + r.nextInt(CHUNK - 6), cz = 3 + r.nextInt(CHUNK - 6);
             for (int i = 0; i < tries; ++i) {
                 const int x = cx + r.nextInt(7) - 3, z = cz + r.nextInt(7) - 3;
                 if (biomes[x][z] == Zone::Desert) continue;
@@ -451,7 +451,7 @@ void BetaGeneration::generate(Chunk& chunk, const uint64_t seed) {
     const Noises noises(seed);
     const int chunkX = chunk.chunkPosition.x, chunkZ = chunk.chunkPosition.y;
     Blocks blocks;
-    Zone biomes[SIZE][SIZE];
+    Zone biomes[CHUNK][CHUNK];
     shapeTerrain(blocks, noises, chunkX, chunkZ);
     coverSurface(blocks, noises, seed, chunkX, chunkZ, biomes);
     carveCaves(blocks, seed, chunkX, chunkZ);
